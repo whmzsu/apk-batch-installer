@@ -9,7 +9,7 @@
     <RootNamespace>ApkInstaller</RootNamespace>
     <AssemblyName>ApkInstaller</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.4.1</Version>
+    <Version>1.4.2</Version>
     <Authors>ApkInstaller</Authors>
     <Description>Windows 原生 GUI，通过 USB / 网络 ADB 批量安装 APK 到多台安卓设备</Description>
   </PropertyGroup>

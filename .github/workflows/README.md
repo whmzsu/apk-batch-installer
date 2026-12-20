@@ -14,13 +14,13 @@
 git push origin master
 
 # 2. 打标签触发线上发版
-git tag v1.4.1
-git push origin v1.4.1
+git tag v1.4.2
+git push origin v1.4.2
 
 # 3. 到仓库 Actions / Releases 页面查看结果
 ```
 
-也可以不推标签：在 Actions → Release → Run workflow 里填 `1.4.1`，工作流会自动以 `v1.4.1` 建标签并发版。
+也可以不推标签：在 Actions → Release → Run workflow 里填 `1.4.2`，工作流会自动以 `v1.4.2` 建标签并发版。
 
 ## 说明
 

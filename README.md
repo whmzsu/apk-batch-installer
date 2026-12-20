@@ -253,10 +253,10 @@ dotnet publish src/ApkInstaller/ApkInstaller.csproj -c Release -o publish
 
 ```bash
 git push origin master
-git tag v1.4.1 && git push origin v1.4.1   # 触发线上发版
+git tag v1.4.2 && git push origin v1.4.2   # 触发线上发版
 ```
 
-也可以在 Actions → Release → Run workflow 里填 `1.4.1`，工作流自动建 `v1.4.1` 标签并发版。版本号经 `-p:Version` 写进 exe 的 ProductVersion；`contents: write` 用仓库自带的 `GITHUB_TOKEN`，无需额外密钥。详见 [.github/workflows/README.md](.github/workflows/README.md)。
+也可以在 Actions → Release → Run workflow 里填 `1.4.2`，工作流自动建 `v1.4.2` 标签并发版。版本号经 `-p:Version` 写进 exe 的 ProductVersion；`contents: write` 用仓库自带的 `GITHUB_TOKEN`，无需额外密钥。详见 [.github/workflows/README.md](.github/workflows/README.md)。
 
 ## 路线图
 
@@ -269,6 +269,7 @@ git tag v1.4.1 && git push origin v1.4.1   # 触发线上发版
 | 1.3.1 可靠性修复 | 统一任务忙信号、后台解析 aapt 不卡界面、发布链与 Release、仓库损坏备份、回滚重复卸载 | ✅ 已实现 |
 | 1.4 网络 ADB N2 / N3 | Android 11+ 配对 + mDNS 随机端口跟随、局域网 /24 扫描批量发现、GitHub Actions 线上发版 | ✅ 已实现 |
 | 1.4.1 可靠性修复 | 自动更新的跳过不写历史、CSV 换行转义、历史页尾部读取（最近 2000 条） | ✅ 已实现 |
+| 1.4.2 UI 修复 | 高缩放下「扫描子目录」文字裁切 | ✅ 已实现 |
 | M2 运维增强 | 批量卸载 / 清数据 / 强停、批量 Shell、设备信息、分组标签、签名校验 | 后续 |
 | M3 诊断可视化 | logcat、截图 / 投屏、审计日志（失败诊断已以轻量方式落地） | 后续 |
 | M4 规模化与集成 | 托盘常驻、多配置档案、REST API、远程中继 | 可选 |

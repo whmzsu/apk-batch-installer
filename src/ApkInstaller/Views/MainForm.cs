@@ -997,6 +997,16 @@ public sealed class MainForm : Form
         _apkList.Margin = new Padding(0);
         panel.Controls.Add(_apkList, 0, 1);
 
+        _chkRecursive.Text = "扫描子目录";
+        _chkRecursive.AutoSize = true;
+        _chkRecursive.Dock = DockStyle.None;
+        _chkRecursive.Anchor = AnchorStyles.Left; // 垂直居中、水平靠左，文字不被裁
+        _chkRecursive.Margin = new Padding(0, 0, 8, 0);
+        // 这一列不能用 AutoSize：Dock=Fill 的 CheckBox 与 AutoSize 列会互相按最小宽度收敛，
+        // 高缩放下「扫描子目录」会被裁成「扫描子」。按控件自身完整显示所需宽度固定列宽，
+        // 再加 Margin 与几像素余量，余下宽度全给按钮。
+        var checkColumnWidth = _chkRecursive.PreferredSize.Width + _chkRecursive.Margin.Horizontal + 4;
+
         // 按钮行：勾选框 + 扫描按钮，同一行统一高度
         var actionRow = new TableLayoutPanel
         {
@@ -1005,13 +1015,10 @@ public sealed class MainForm : Form
             RowCount = 1,
             Margin = new Padding(0),
         };
-        actionRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        actionRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, checkColumnWidth));
         actionRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         actionRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
-        _chkRecursive.Text = "扫描子目录";
-        _chkRecursive.Dock = DockStyle.Fill;
-        _chkRecursive.Margin = new Padding(0, 0, 8, 0);
         _chkRecursive.CheckedChanged += (_, _) =>
         {
             if (_loadingSettings) return;
