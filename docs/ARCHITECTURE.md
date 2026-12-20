@@ -3,7 +3,7 @@
 ## 技术选型
 
 - **框架**：C# WinForms (.NET 8, LTS)
-- **发布**：单文件 self-contained exe，双击即用，无需装 .NET 运行时
+- **发布**：单文件 self-contained exe，双击即用，无需装 .NET 运行时；正式发版走 `.github/workflows/release.yml`（GitHub Actions 线上 publish + 创建 Release），本地 `tools/publish.ps1` 仅作离线开发
 - **外部依赖**：本机 `adb.exe` + `aapt.exe`，通过进程调用，不引入第三方库
 
 选择 WinForms 的理由：真 Windows 原生控件，托盘 / 拖拽 / 进度条自然；单文件发布比 PyInstaller 干净（无杀毒误报、启动快）。
@@ -25,7 +25,9 @@ M1.1 / 1.2 在此骨架上增加的服务（均不反向依赖 UI）：
 
 - `AutoUpdateService`：后台轮询 `adb devices`，按监听 / 定时触发，复用 `InstallService` 执行；防抖、任务互斥、灰度拦截（`AutoCanaryCount`）都在此层；通过事件向 UI 回传日志、安装结果、设备新增与状态变化
 - `TaskCoordinator`：统一「任务忙」计数（手动安装 / 自动更新推送进入 scope），网络 ADB 后台重连与界面按钮读取它决定让路；`AutoUpdateService` 与 `NetworkAdbService` 双向互斥，避免 `adb connect` / `disconnect` 与正在进行的安装撞车
-- `NetworkAdbService`：`network-adb.json` 目标持久化 + 后台 reconcile（退避 5→60 秒）、USB 一键转无线；破坏性操作在任务忙时拒绝
+- `NetworkAdbService`：`network-adb.json` 目标持久化 + 后台 reconcile（退避 5→60 秒）+ USB 一键转无线 + Android 11+ 配对 / mDNS 端口轮换跟随 + 局域网扫描批量发现；破坏性操作在任务忙时拒绝
+- `LanScanner`（N3）：枚举本机 /24 网段、纯函数展开待探测地址、小并发 TCP 探测（可注入 probe + 进度回报），不经 adb
+- `AdbOutputParser`：adb 文本输出的纯函数解析层（connect / tcpip / usb / Wi‑Fi IP / route src / pair / mDNS 服务），隔离不同 platform-tools 版本差异
 - `VersionChecker` + `ApkSelection`：`LatestPerPackage` 选每包最新版，`VersionChecker` 并发比对在线设备已装版本，输出 `VersionCheckRow`（落后 / 最新 / 未安装 / 未知）
 - `ApkRepository`：仓库文件 `apk-repository.json` 的读写、元数据缓存、按目录增量同步
 - `RepositoryWatcher`：`FileSystemWatcher` 监听已配置 APK 目录，防抖后回调 UI 做增量同步
@@ -81,7 +83,7 @@ M1.1 / 1.2 在此骨架上增加的服务（均不反向依赖 UI）：
 | 维度 | 决策 | 原因 |
 |---|---|---|
 | 持久化抽象（`IHistoryStore`） | 暂不做，直写 CSV | 几十台量 CSV 够用，且与脚本历史格式兼容；真要换 SQLite 时加接口成本很低 |
-| 设备发现（网络 ADB / mDNS） | 1.1+ 再做 | serial 已通用，届时是「新增发现服务」而非重构 |
+| 设备发现（网络 ADB / mDNS） | N2/N3 已落地 | 印证了「新增发现服务而非重构」：`INetworkAdbClient` 加方法 + `LanScanner` / `MdnsService`，`DeviceInfo.Serial` 与安装链路零改动 |
 | 任务队列持久化 | M4 规模化再做 | 信号量并发对几十台足够；上百台才需要队列防中断丢失 |
 | 跨平台 | 不做 | 服务层是纯 .NET 可复用，WinForms 锁 Windows 但符合「Windows 原生 GUI」定位 |
 

@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using ApkInstaller.Models;
 
 namespace ApkInstaller.Services;
 
@@ -14,6 +15,16 @@ public static class AdbOutputParser
     private static readonly Regex RouteSrcRegex = new(
         @"\bsrc\s+(\d{1,3}(?:\.\d{1,3}){3})",
         RegexOptions.Compiled);
+
+    /// <summary>mDNS 服务行里的 IPv4:端口，例如 192.168.1.5:37123。</summary>
+    private static readonly Regex MdnsEndpointRegex = new(
+        @"(?<host>\d{1,3}(?:\.\d{1,3}){3}):(?<port>\d{1,5})\b",
+        RegexOptions.Compiled);
+
+    /// <summary>mDNS 服务类型 token，例如 _adb-tls-connect._tcp。</summary>
+    private static readonly Regex MdnsTypeRegex = new(
+        @"_adb-tls-(?:connect|pairing)\._tcp",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     /// <summary>解析 adb connect 输出：成功形如 "connected to ip:port"，失败输出多种多样。</summary>
     public static AdbCommandResult ParseConnect(int exitCode, string output)
@@ -83,6 +94,69 @@ public static class AdbOutputParser
         if (!m.Success) return null;
         var ip = m.Groups[1].Value;
         return ip.StartsWith("127.", StringComparison.Ordinal) ? null : ip;
+    }
+
+    /// <summary>
+    /// 解析 `adb pair host:port code` 输出：成功形如 "Successfully paired to ..."。
+    /// adb 失败时退出码也可能是 0，按输出文本判定。
+    /// </summary>
+    public static AdbCommandResult ParsePair(int exitCode, string output)
+    {
+        var flat = Flatten(output);
+        if (flat.Length == 0)
+            return new AdbCommandResult(false, exitCode == 0 ? "adb pair 无输出" : $"adb pair 失败（退出码 {exitCode}）");
+
+        if (ContainsAny(flat, "successfully paired", "already paired"))
+            return new AdbCommandResult(true, flat);
+
+        if (ContainsAny(flat, "failed to pair", "unable to pair", "cannot pair",
+                "connection refused", "timed out", "error:", "invalid"))
+            return new AdbCommandResult(false, flat);
+
+        return new AdbCommandResult(false, $"无法确认配对结果：{flat}");
+    }
+
+    /// <summary>
+    /// 解析 `adb mdns services` 输出。不同 platform-tools 版本的列顺序不完全一致
+    /// （实例名 / 服务类型 / ip:port），故按 token 特征识别而非固定列号。
+    /// 只保留 Android 无线调试的 connect / pairing 服务，忽略其它 mDNS 广播。
+    /// </summary>
+    public static IReadOnlyList<MdnsService> ParseMdnsServices(string? output)
+    {
+        var result = new List<MdnsService>();
+        if (string.IsNullOrWhiteSpace(output)) return result;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in output.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r').Trim();
+            if (line.Length == 0 || line.StartsWith("List of", StringComparison.OrdinalIgnoreCase)) continue;
+
+            var typeMatch = MdnsTypeRegex.Match(line);
+            if (!typeMatch.Success) continue;
+            var epMatch = MdnsEndpointRegex.Match(line);
+            if (!epMatch.Success) continue;
+            if (!int.TryParse(epMatch.Groups["port"].Value, out var port) || port < 1 || port > 65535) continue;
+            var host = epMatch.Groups["host"].Value;
+            var serviceType = typeMatch.Value.ToLowerInvariant();
+
+            // 剩下的非空 token 里取一个作为实例名（用于配对服务与连接服务的关联）
+            var instance = "";
+            foreach (var token in line.Split(new[] { '\t', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var t = token.Trim();
+                if (t.Length == 0) continue;
+                if (MdnsTypeRegex.IsMatch(t)) continue;
+                if (MdnsEndpointRegex.IsMatch(t)) continue;
+                if (t.StartsWith("List", StringComparison.OrdinalIgnoreCase)) continue;
+                instance = t;
+                break;
+            }
+
+            var svc = new MdnsService(serviceType, instance, host, port);
+            if (seen.Add($"{serviceType}|{svc.Endpoint}")) result.Add(svc);
+        }
+        return result;
     }
 
     private static bool ContainsAny(string text, params string[] needles)

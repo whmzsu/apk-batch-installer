@@ -48,7 +48,28 @@ USB 初始化一次后脱离线缆，在同一局域网内继续安装与自动�
 - `network-adb.json` 持久化 + 后台每 15 秒 reconcile：掉线重连（退避 5→60 秒）、清理 offline 残留、安装任务进行中让路、隐藏设备停用重连
 - 断开 / 立即重连 / 切回 USB 模式（`adb usb`）/ 移除；无线设备标识、状态栏统计、同设备 USB+无线按硬件序列号折叠
 - 网络设备安装超时单独默认 300 秒；设置页新增网络 ADB 区块
-- 后续：N2 Android 11+ 无线调试配对 + mDNS 端口跟随；N3 局域网 5555 扫描批量发现（详见 `docs/NETWORK_ADB.md`）
+
+## N2 · Android 11+ 无线调试配对 + mDNS ✅ 已实现（1.4.0）
+
+现代手机无需插 USB 即可接入，并自动跟上随机端口。
+
+- `adb pair` 配对码配对；`adb mdns services` 发现 `_adb-tls-connect._tcp` / `_adb-tls-pairing._tcp`
+- 配对成功后按实例名 + 同 IP 匹配连接服务（配对端口 ≠ 连接端口）→ `adb connect` → 保存 `Source=Pair`
+- 后台按 `NetworkMdnsPollSeconds` 轮询 mDNS：同 IP 目标端口变化自动改写并清理旧条目，新发现的已配对设备自动连接
+- mDNS 不可用时手填配对 / 手动添加兜底；`NetworkAdbForm` 增加「Android 11+ 配对 / mDNS」选项卡
+
+## N3 · 局域网扫描批量发现 ✅ 已实现（1.4.0）
+
+30+ 台首次部署省事，默认关闭、显式点击才执行。
+
+- `LanScanner`：枚举本机活动网卡 /24，小并发 TCP 探测 5555（超时 300ms），纯函数网段展开 + 可注入 probe
+- 扫描结果可勾选，批量 `adb connect` 并保存 `Source=Scan`；设置项 `NetworkScanEnabled` 默认 false
+- `NetworkAdbForm` 增加「局域网扫描 (N3)」选项卡
+
+## 交付 · GitHub Actions 线上发版 ✅ 已实现（1.4.0）
+
+- `ci.yml`：编译 / 测试 / 预发布产物；`release.yml`：`v*` 标签或手动填版本号 → 线上 publish + SHA256 + 创建 Release
+- 本地 `tools/publish.ps1` 保留作离线开发用
 
 ## M2 · 运维增强（P1）
 

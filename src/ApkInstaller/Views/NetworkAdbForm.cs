@@ -4,8 +4,10 @@ using ApkInstaller.Services;
 namespace ApkInstaller.Views;
 
 /// <summary>
-/// 网络设备管理对话框：手动添加（IP + 端口，支持批量粘贴）、USB 一键转无线、
-/// 已保存网络设备的状态/重连/断开/切回 USB/移除。
+/// 网络设备管理对话框：
+/// N1 手动添加（IP + 端口）/ USB 一键转无线；
+/// N2 Android 11+ 无线调试配对（adb pair + mDNS 服务发现、端口轮换跟随）；
+/// N3 局域网 /24 扫描批量发现；以及已保存网络设备的状态与操作。
 /// </summary>
 public sealed class NetworkAdbForm : Form
 {
@@ -17,7 +19,9 @@ public sealed class NetworkAdbForm : Form
     private readonly NetworkAdbService _service;
     private readonly IAdbClient _adb;
     private readonly Func<bool>? _isBusy;
+    private readonly CancellationTokenSource _cts = new();
 
+    // N1：手动添加 / USB 初始化
     private readonly ListView _list = new();
     private readonly TextBox _hostBox = new();
     private readonly NumericUpDown _portBox = new();
@@ -32,6 +36,24 @@ public sealed class NetworkAdbForm : Form
     private Button _btnDisconnect = new();
     private Button _btnSwitchUsb = new();
     private Button _btnRemove = new();
+
+    // N2：mDNS / 配对
+    private readonly ListView _mdnsList = new();
+    private Button _btnMdnsRefresh = new();
+    private Button _btnMdnsConnect = new();
+    private Button _btnMdnsConnectAll = new();
+    private readonly TextBox _pairHost = new();
+    private readonly TextBox _pairCode = new();
+    private readonly Button _btnPair = new();
+
+    // N3：局域网扫描
+    private readonly ListView _scanList = new();
+    private readonly NumericUpDown _scanPort = new();
+    private readonly Button _btnScan = new();
+    private readonly Button _btnScanAdd = new();
+    private readonly Button _btnScanCheckAll = new();
+    private readonly Label _scanHint = new();
+
     private readonly Label _status = new();
     private readonly Button _btnClose = new();
     private bool _filling;
@@ -44,9 +66,9 @@ public sealed class NetworkAdbForm : Form
         _isBusy = isBusy;
 
         Text = "网络设备（网络 ADB）";
-        Width = 820;
-        Height = 680;
-        MinimumSize = new Size(720, 560);
+        Width = 900;
+        Height = 760;
+        MinimumSize = new Size(800, 640);
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
 
@@ -56,8 +78,13 @@ public sealed class NetworkAdbForm : Form
         {
             RefreshTargets();
             await RefreshUsbDevicesAsync();
+            await RefreshMdnsAsync();
         };
-        FormClosed += (_, _) => _service.Changed -= OnServiceChanged;
+        FormClosed += (_, _) =>
+        {
+            _cts.Cancel();
+            _service.Changed -= OnServiceChanged;
+        };
     }
 
     private void BuildUi(int defaultTcpipPort)
@@ -66,18 +93,20 @@ public sealed class NetworkAdbForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 4,
+            RowCount = 3,
             Padding = new Padding(12, 10, 12, 10),
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 118F));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 98F));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 262F));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
 
-        root.Controls.Add(BuildManualGroup(defaultTcpipPort), 0, 0);
-        root.Controls.Add(BuildUsbGroup(defaultTcpipPort), 0, 1);
-        root.Controls.Add(BuildSavedGroup(), 0, 2);
+        var tabs = new TabControl { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 6) };
+        tabs.TabPages.Add(MakeTab("手动添加 / USB 初始化", BuildN1Page(defaultTcpipPort)));
+        tabs.TabPages.Add(MakeTab("Android 11+ 配对 / mDNS", BuildN2Page()));
+        tabs.TabPages.Add(MakeTab("局域网扫描 (N3)", BuildN3Page(defaultTcpipPort)));
+        root.Controls.Add(tabs, 0, 0);
+        root.Controls.Add(BuildSavedGroup(), 0, 1);
 
         var bottom = new TableLayoutPanel
         {
@@ -106,8 +135,29 @@ public sealed class NetworkAdbForm : Form
         bottom.Controls.Add(_btnClose, 1, 0);
         CancelButton = _btnClose;
 
-        root.Controls.Add(bottom, 0, 3);
+        root.Controls.Add(bottom, 0, 2);
         Controls.Add(root);
+    }
+
+    private static TabPage MakeTab(string title, Control content)
+    {
+        var page = new TabPage(title) { Padding = new Padding(6) };
+        content.Dock = DockStyle.Fill;
+        page.Controls.Add(content);
+        return page;
+    }
+
+    // ---------- N1 ----------
+
+    private Control BuildN1Page(int defaultTcpipPort)
+    {
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 118F));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        grid.Controls.Add(BuildManualGroup(defaultTcpipPort), 0, 0);
+        grid.Controls.Add(BuildUsbGroup(defaultTcpipPort), 0, 1);
+        return grid;
     }
 
     private GroupBox BuildManualGroup(int defaultTcpipPort)
@@ -133,28 +183,14 @@ public sealed class NetworkAdbForm : Form
         grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
         grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
-        var lblHost = new Label
-        {
-            Text = "IP 地址:",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 0, 6, 0),
-        };
-        grid.Controls.Add(lblHost, 0, 0);
+        grid.Controls.Add(new Label { Text = "IP 地址:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 6, 0) }, 0, 0);
 
         _hostBox.Dock = DockStyle.Fill;
         _hostBox.Margin = new Padding(0, 4, 10, 4);
         _hostBox.PlaceholderText = "例如 192.168.1.100";
         grid.Controls.Add(_hostBox, 1, 0);
 
-        var lblPort = new Label
-        {
-            Text = "端口:",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 0, 6, 0),
-        };
-        grid.Controls.Add(lblPort, 2, 0);
+        grid.Controls.Add(new Label { Text = "端口:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 6, 0) }, 2, 0);
 
         _portBox.Minimum = 1;
         _portBox.Maximum = 65535;
@@ -195,7 +231,7 @@ public sealed class NetworkAdbForm : Form
         {
             Text = "USB 一键转无线",
             Dock = DockStyle.Fill,
-            Margin = new Padding(0, 0, 0, 6),
+            Margin = new Padding(0),
         };
         var grid = new TableLayoutPanel
         {
@@ -213,14 +249,7 @@ public sealed class NetworkAdbForm : Form
         grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 34F));
         grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
-        var lblUsb = new Label
-        {
-            Text = "在线 USB 设备:",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 0, 6, 0),
-        };
-        grid.Controls.Add(lblUsb, 0, 0);
+        grid.Controls.Add(new Label { Text = "在线 USB 设备:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 6, 0) }, 0, 0);
 
         _usbCombo.DropDownStyle = ComboBoxStyle.DropDownList;
         _usbCombo.Dock = DockStyle.Fill;
@@ -234,14 +263,7 @@ public sealed class NetworkAdbForm : Form
         _btnRefreshUsb.Click += async (_, _) => await RefreshUsbDevicesAsync();
         grid.Controls.Add(_btnRefreshUsb, 2, 0);
 
-        var lblPort = new Label
-        {
-            Text = "端口:",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 0, 6, 0),
-        };
-        grid.Controls.Add(lblPort, 3, 0);
+        grid.Controls.Add(new Label { Text = "端口:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 6, 0) }, 3, 0);
 
         _tcpipPort.Minimum = 1;
         _tcpipPort.Maximum = 65535;
@@ -272,6 +294,347 @@ public sealed class NetworkAdbForm : Form
         group.Controls.Add(grid);
         return group;
     }
+
+    // ---------- N2 ----------
+
+    private Control BuildN2Page()
+    {
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 50F));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 78F));
+
+        grid.Controls.Add(new Label
+        {
+            Text = "Android 11+：设备「开发者选项 → 无线调试 → 使用配对码配对设备」给出配对 ip:端口与 6 位码。" +
+                   "配对后用 mDNS 的 _adb-tls-connect._tcp 找到真正（随机）的连接端口并自动连接；端口轮换会后台自动跟随。",
+            Dock = DockStyle.Fill,
+            ForeColor = Color.DimGray,
+            AutoSize = false,
+            Margin = new Padding(4, 2, 4, 2),
+        }, 0, 0);
+
+        _mdnsList.Dock = DockStyle.Fill;
+        _mdnsList.View = View.Details;
+        _mdnsList.FullRowSelect = true;
+        _mdnsList.MultiSelect = false;
+        _mdnsList.HideSelection = false;
+        _mdnsList.ShowItemToolTips = true;
+        _mdnsList.Columns.Add("服务类型", 165);
+        _mdnsList.Columns.Add("实例名", 220);
+        _mdnsList.Columns.Add("地址（IP:端口）", 180);
+        _mdnsList.SelectedIndexChanged += (_, _) => UpdateMdnsButtons();
+        grid.Controls.Add(_mdnsList, 0, 1);
+
+        var controls = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 2 };
+        controls.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        controls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        controls.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        controls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 100F));
+        controls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120F));
+        controls.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
+        controls.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
+
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = new Padding(0) };
+        _btnMdnsRefresh = MakeActionButton("刷新 mDNS 服务", async (_, _) => await RefreshMdnsAsync());
+        _btnMdnsConnect = MakeActionButton("连接选中服务", async (_, _) => await ConnectSelectedMdnsAsync());
+        _btnMdnsConnectAll = MakeActionButton("一键连接全部", async (_, _) => await ConnectAllMdnsAsync());
+        actions.Controls.Add(_btnMdnsRefresh);
+        actions.Controls.Add(_btnMdnsConnect);
+        actions.Controls.Add(_btnMdnsConnectAll);
+        controls.Controls.Add(actions, 0, 0);
+        controls.SetColumnSpan(actions, 5);
+
+        controls.Controls.Add(new Label { Text = "配对地址:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 6, 0) }, 0, 1);
+        _pairHost.Dock = DockStyle.Fill;
+        _pairHost.Margin = new Padding(0, 4, 8, 4);
+        _pairHost.PlaceholderText = "设备屏幕上的 ip:配对端口，例如 192.168.1.5:37829";
+        controls.Controls.Add(_pairHost, 1, 1);
+        controls.Controls.Add(new Label { Text = "配对码:", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 6, 0) }, 2, 1);
+        _pairCode.Dock = DockStyle.Fill;
+        _pairCode.Margin = new Padding(0, 4, 8, 4);
+        _pairCode.PlaceholderText = "6 位数字";
+        _pairCode.MaxLength = 6;
+        controls.Controls.Add(_pairCode, 3, 1);
+        _btnPair.Text = "配对并连接";
+        _btnPair.Dock = DockStyle.Fill;
+        _btnPair.Margin = new Padding(0, 2, 0, 2);
+        _btnPair.Click += async (_, _) => await PairAsync();
+        controls.Controls.Add(_btnPair, 4, 1);
+
+        grid.Controls.Add(controls, 0, 2);
+        return grid;
+    }
+
+    private void UpdateMdnsButtons() => _btnMdnsConnect.Enabled = SelectedMdns() != null;
+
+    private MdnsService? SelectedMdns() =>
+        _mdnsList.SelectedItems.Count > 0 ? _mdnsList.SelectedItems[0].Tag as MdnsService : null;
+
+    private async Task RefreshMdnsAsync()
+    {
+        _btnMdnsRefresh.Enabled = false;
+        try
+        {
+            var services = await _service.DiscoverMdnsAsync(_cts.Token).ConfigureAwait(true);
+            if (IsDisposed) return;
+            _mdnsList.BeginUpdate();
+            try
+            {
+                _mdnsList.Items.Clear();
+                foreach (var s in services)
+                {
+                    var item = new ListViewItem(s.ServiceType) { Tag = s };
+                    item.SubItems.Add(string.IsNullOrWhiteSpace(s.InstanceName) ? "—" : s.InstanceName);
+                    item.SubItems.Add(s.Endpoint);
+                    item.ToolTipText = s.IsConnect
+                        ? "无线调试连接服务：选中后点「连接选中服务」即可 adb connect"
+                        : "无线调试配对服务：请在上方填配对地址与设备屏幕上的 6 位配对码";
+                    item.ForeColor = s.IsPairing ? Color.DarkOrange : SystemColors.ControlText;
+                    _mdnsList.Items.Add(item);
+                }
+                if (services.Count > 0) _mdnsList.Items[0].Selected = true;
+            }
+            finally
+            {
+                _mdnsList.EndUpdate();
+            }
+            var connects = services.Count(s => s.IsConnect);
+            SetStatus(services.Count == 0
+                ? "未发现 mDNS 服务：确认设备已开启「无线调试」，且 Windows 防火墙未拦截 mDNS；也可用上方手填配对兜底"
+                : $"发现 {services.Count} 个 mDNS 服务（{connects} 个连接服务 / {services.Count - connects} 个配对服务）");
+        }
+        catch (OperationCanceledException) { /* 窗口关闭 */ }
+        catch (Exception ex)
+        {
+            SetStatus("读取 mDNS 服务失败：" + ex.Message);
+        }
+        finally
+        {
+            if (!IsDisposed) _btnMdnsRefresh.Enabled = true;
+            UpdateMdnsButtons();
+        }
+    }
+
+    private async Task ConnectSelectedMdnsAsync()
+    {
+        if (BusyRejected()) return;
+        var svc = SelectedMdns();
+        if (svc == null) return;
+        if (!svc.IsConnect)
+        {
+            SetStatus("选中的是配对服务，请先在上方填入该地址与设备屏幕上的 6 位配对码，点「配对并连接」");
+            return;
+        }
+        _btnMdnsConnect.Enabled = false;
+        SetStatus($"正在连接 {svc.Endpoint}…");
+        try
+        {
+            var r = await _service.ConnectMdnsServiceAsync(svc, _cts.Token);
+            SetStatus(r.Success ? r.Message : $"连接失败：{r.Message}");
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { SetStatus("连接失败：" + ex.Message); }
+        finally
+        {
+            RefreshTargets();
+            await RefreshMdnsAsync();
+        }
+    }
+
+    private async Task ConnectAllMdnsAsync()
+    {
+        if (BusyRejected()) return;
+        _btnMdnsConnectAll.Enabled = false;
+        SetStatus("正在连接 mDNS 发现的全部无线调试服务…");
+        try
+        {
+            var r = await _service.ConnectMdnsAsync(_cts.Token);
+            SetStatus(r.Message);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { SetStatus("连接失败：" + ex.Message); }
+        finally
+        {
+            if (!IsDisposed) _btnMdnsConnectAll.Enabled = true;
+            RefreshTargets();
+            await RefreshMdnsAsync();
+        }
+    }
+
+    private async Task PairAsync()
+    {
+        if (BusyRejected()) return;
+        _btnPair.Enabled = false;
+        SetStatus("正在用配对码配对设备…");
+        try
+        {
+            var r = await _service.PairAsync(_pairHost.Text, _pairCode.Text, _cts.Token);
+            SetStatus(r.Message.Replace("\n", " "));
+            MessageBox.Show(this, r.Message, r.Success ? "无线调试配对" : "配对失败",
+                MessageBoxButtons.OK, r.Success ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            if (r.Success && r.Endpoint != null) _pairCode.Clear();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { SetStatus("配对失败：" + ex.Message); }
+        finally
+        {
+            if (!IsDisposed) _btnPair.Enabled = true;
+            RefreshTargets();
+            await RefreshMdnsAsync();
+        }
+    }
+
+    // ---------- N3 ----------
+
+    private Control BuildN3Page(int defaultTcpipPort)
+    {
+        var grid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 50F));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 28F));
+
+        grid.Controls.Add(new Label
+        {
+            Text = "只扫描本机活动网卡所在 /24 的指定端口（默认 5555），小并发 TCP 探测（超时 300ms）。" +
+                   "需在「设置 → 网络 ADB」勾选「允许局域网扫描」；扫描须显式点击，不会后台自动发起。仅用于可信局域网。",
+            Dock = DockStyle.Fill,
+            ForeColor = Color.DimGray,
+            AutoSize = false,
+            Margin = new Padding(4, 2, 4, 2),
+        }, 0, 0);
+
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = new Padding(0) };
+        actions.Controls.Add(new Label { Text = "端口:", AutoSize = true, Margin = new Padding(0, 8, 4, 0) });
+        _scanPort.Minimum = 1;
+        _scanPort.Maximum = 65535;
+        _scanPort.Value = Math.Clamp(defaultTcpipPort, 1, 65535);
+        _scanPort.Width = 90;
+        _scanPort.Margin = new Padding(0, 2, 12, 2);
+        actions.Controls.Add(_scanPort);
+        _btnScan.Text = "开始扫描";
+        _btnScan.Click += async (_, _) => await ScanLanAsync();
+        _btnScanAdd.Text = "连接并添加勾选";
+        _btnScanAdd.Click += async (_, _) => await AddScannedAsync();
+        _btnScanCheckAll.Text = "全选 / 全不选";
+        _btnScanCheckAll.Click += (_, _) => ToggleScanChecks();
+        foreach (var b in new[] { _btnScan, _btnScanAdd, _btnScanCheckAll })
+        {
+            b.AutoSize = true;
+            b.MinimumSize = new Size(104, 28);
+            b.Margin = new Padding(0, 2, 8, 2);
+            actions.Controls.Add(b);
+        }
+        grid.Controls.Add(actions, 0, 1);
+
+        _scanList.Dock = DockStyle.Fill;
+        _scanList.View = View.Details;
+        _scanList.CheckBoxes = true;
+        _scanList.FullRowSelect = true;
+        _scanList.MultiSelect = false;
+        _scanList.Columns.Add("地址（IP:端口）", 220);
+        _scanList.Columns.Add("探测结果", 320);
+        grid.Controls.Add(_scanList, 0, 2);
+
+        _scanHint.Dock = DockStyle.Fill;
+        _scanHint.ForeColor = Color.DimGray;
+        _scanHint.AutoEllipsis = true;
+        _scanHint.TextAlign = ContentAlignment.MiddleLeft;
+        _scanHint.Text = "尚未扫描";
+        grid.Controls.Add(_scanHint, 0, 3);
+        return grid;
+    }
+
+    private void ToggleScanChecks()
+    {
+        if (_scanList.Items.Count == 0) return;
+        var check = _scanList.Items.Cast<ListViewItem>().All(i => !i.Checked);
+        foreach (ListViewItem item in _scanList.Items) item.Checked = check;
+    }
+
+    private async Task ScanLanAsync()
+    {
+        if (BusyRejected()) return;
+        _btnScan.Enabled = false;
+        _scanList.Items.Clear();
+        _scanHint.Text = "正在探测…";
+        var progress = new Progress<LanScanProgress>(p => _scanHint.Text = $"探测进度 {p.Done}/{p.Total}");
+        try
+        {
+            var r = await _service.ProbeLanAsync(_cts.Token, progress).ConfigureAwait(true);
+            if (IsDisposed) return;
+            _filling = true;
+            _scanList.BeginUpdate();
+            try
+            {
+                foreach (var ep in r.Endpoints)
+                {
+                    var item = new ListViewItem(ep) { Checked = true };
+                    item.SubItems.Add($"端口 {_scanPort.Value} 开放，可 adb connect");
+                    _scanList.Items.Add(item);
+                }
+            }
+            finally
+            {
+                _scanList.EndUpdate();
+                _filling = false;
+            }
+            _scanHint.Text = r.Success ? r.Message : "扫描未完成";
+            SetStatus(r.Message);
+            if (!r.Success && r.Endpoints.Count == 0)
+                MessageBox.Show(this, r.Message, "局域网扫描", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (OperationCanceledException) { _scanHint.Text = "扫描已取消"; }
+        catch (Exception ex)
+        {
+            _scanHint.Text = "扫描失败";
+            SetStatus("扫描失败：" + ex.Message);
+        }
+        finally
+        {
+            if (!IsDisposed) _btnScan.Enabled = true;
+        }
+    }
+
+    private async Task AddScannedAsync()
+    {
+        if (BusyRejected()) return;
+        var endpoints = _scanList.Items.Cast<ListViewItem>()
+            .Where(i => i.Checked)
+            .Select(i => i.Text)
+            .ToList();
+        if (endpoints.Count == 0)
+        {
+            SetStatus("请先「开始扫描」并勾选要添加的地址");
+            return;
+        }
+        _btnScanAdd.Enabled = false;
+        SetStatus($"正在连接并添加 {endpoints.Count} 个设备…");
+        try
+        {
+            var r = await _service.AddScannedTargetsAsync(endpoints, _cts.Token);
+            SetStatus(r.Message);
+            if (r.Failed.Count > 0)
+            {
+                var preview = string.Join(Environment.NewLine, r.Failed.Take(8));
+                if (r.Failed.Count > 8) preview += $"{Environment.NewLine}… 共 {r.Failed.Count} 个失败";
+                MessageBox.Show(this, $"已添加 {r.Added.Count} 个，失败 {r.Failed.Count} 个：{Environment.NewLine}{Environment.NewLine}{preview}",
+                    "批量添加网络设备", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { SetStatus("添加失败：" + ex.Message); }
+        finally
+        {
+            if (!IsDisposed) _btnScanAdd.Enabled = true;
+            RefreshTargets();
+        }
+    }
+
+    // ---------- 已保存设备 ----------
 
     private GroupBox BuildSavedGroup()
     {
@@ -362,10 +725,8 @@ public sealed class NetworkAdbForm : Form
         return true;
     }
 
-    private NetworkAdbTarget? SelectedTarget()
-    {
-        return _list.SelectedItems.Count > 0 ? _list.SelectedItems[0].Tag as NetworkAdbTarget : null;
-    }
+    private NetworkAdbTarget? SelectedTarget() =>
+        _list.SelectedItems.Count > 0 ? _list.SelectedItems[0].Tag as NetworkAdbTarget : null;
 
     private void SetStatus(string message) => _status.Text = message;
 
@@ -437,7 +798,7 @@ public sealed class NetworkAdbForm : Form
 
     private static string BuildTooltip(NetworkAdbTarget t, NetworkTargetState state)
     {
-        var lines = new List<string> { $"地址：{t.Endpoint}" };
+        var lines = new List<string> { $"地址：{t.Endpoint}", $"来源：{t.Source}" };
         if (!string.IsNullOrWhiteSpace(t.HwSerial)) lines.Add($"硬件序列号：{t.HwSerial}");
         if (!string.IsNullOrWhiteSpace(t.Model)) lines.Add($"型号：{t.Model}");
         if (t.LastSeenUtc != null) lines.Add($"最后在线：{t.LastSeenUtc.Value.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
@@ -568,7 +929,6 @@ public sealed class NetworkAdbForm : Form
         {
             _batchBox.Clear();
             SetStatus($"已批量添加 {added} 个网络设备，后台正在连接…");
-            // 不阻塞界面：后台触发一次 reconcile（后台循环也会继续重试）
             _ = Task.Run(async () =>
             {
                 try { await _service.ReconcileOnceAsync().ConfigureAwait(false); }

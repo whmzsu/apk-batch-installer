@@ -32,6 +32,11 @@ public sealed class SettingsForm : Form
     private readonly NumericUpDown _netReconnectSeconds = new();
     private readonly NumericUpDown _netTcpipPort = new();
     private readonly NumericUpDown _netInstallTimeout = new();
+    private readonly CheckBox _chkMdnsAuto = new();
+    private readonly NumericUpDown _netMdnsPoll = new();
+    private readonly CheckBox _chkScanEnabled = new();
+    private readonly NumericUpDown _netScanTimeout = new();
+    private readonly NumericUpDown _netScanConcurrency = new();
     private readonly TextBox _resolved = new();
     private readonly Button _btnOk = new();
     private readonly Button _btnCancel = new();
@@ -42,7 +47,7 @@ public sealed class SettingsForm : Form
 
         Text = "设置";
         Width = 700;
-        Height = 880;
+        Height = 920;
         MinimumSize = new Size(620, 560);
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -57,7 +62,7 @@ public sealed class SettingsForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 3,
-            RowCount = 27,
+            RowCount = 32,
             Padding = new Padding(12),
             AutoScroll = true,
         };
@@ -68,8 +73,8 @@ public sealed class SettingsForm : Form
         root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         for (var i = 0; i < root.RowCount; i++)
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
-        root.RowStyles[25].Height = 110F; // 当前解析可能包含长路径，需要足够高度 + 自动换行
-        root.RowStyles[26].Height = 44F;
+        root.RowStyles[30].Height = 110F; // 当前解析可能包含长路径，需要足够高度 + 自动换行
+        root.RowStyles[31].Height = 44F;
 
         AddRow(root, 0, "adb.exe 路径:", _adbPath,
             MakeButton("浏览...", (_, _) => BrowseFile(_adbPath, "adb.exe|adb.exe|可执行文件 (*.exe)|*.exe|所有文件|*.*")));
@@ -172,6 +177,41 @@ public sealed class SettingsForm : Form
         AddRow(root, 24, "安装超时(秒):", _netInstallTimeout,
             new Label { Text = "无线设备安装超时（链路比 USB 慢）", AutoSize = true, ForeColor = Color.DimGray, TextAlign = ContentAlignment.MiddleLeft });
 
+        // ---- 网络 ADB（N2 / N3）----
+        _chkMdnsAuto.Text = "自动发现 mDNS 无线调试服务，并跟随 Android 11+ 随机端口变化";
+        AddRow(root, 25, "", _chkMdnsAuto, null);
+
+        _netMdnsPoll.Minimum = 5;
+        _netMdnsPoll.Maximum = 3600;
+        AddRow(root, 26, "mDNS 轮询(秒):", _netMdnsPoll,
+            new Label { Text = "独立于重连周期，避免频繁调用 adb mdns", AutoSize = true, ForeColor = Color.DimGray, TextAlign = ContentAlignment.MiddleLeft });
+
+        _chkScanEnabled.Text = "允许局域网扫描（N3）：只扫本机活动网卡所在 /24 的指定端口";
+        AddRow(root, 27, "", _chkScanEnabled, null);
+
+        _netScanTimeout.Minimum = 50;
+        _netScanTimeout.Maximum = 5000;
+        _netScanTimeout.Width = 90;
+        _netScanConcurrency.Minimum = 1;
+        _netScanConcurrency.Maximum = 256;
+        _netScanConcurrency.Width = 70;
+        var scanFlow = MakeFlow(
+            new Label { Text = "探测超时:", AutoSize = true, Margin = new Padding(0, 6, 0, 0) },
+            _netScanTimeout,
+            new Label { Text = "ms", AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(4, 6, 12, 0) },
+            new Label { Text = "并发:", AutoSize = true, Margin = new Padding(0, 6, 0, 0) },
+            _netScanConcurrency);
+        AddRow(root, 28, "扫描参数:", scanFlow, null);
+
+        AddRow(root, 29, "", new Label
+        {
+            Text = "扫描需显式点「开始扫描」才执行，不会后台自动发起；仅建议在可信局域网使用。",
+            AutoSize = false,
+            Dock = DockStyle.Fill,
+            ForeColor = Color.DimGray,
+            TextAlign = ContentAlignment.MiddleLeft,
+        }, null);
+
         // 用只读多行 TextBox 而非 Label：Label 在 AutoSize=false 时超长文本会被裁掉，
         // TextBox 支持自动换行，长路径能完整显示。
         _resolved.ReadOnly = true;
@@ -181,7 +221,7 @@ public sealed class SettingsForm : Form
         _resolved.BackColor = SystemColors.Control;
         _resolved.ForeColor = Color.DimGray;
         _resolved.ScrollBars = ScrollBars.Vertical;
-        AddRow(root, 25, "当前解析:", _resolved, null);
+        AddRow(root, 30, "当前解析:", _resolved, null);
 
         _btnOk.Text = "确定";
         _btnOk.Width = 88;
@@ -200,7 +240,7 @@ public sealed class SettingsForm : Form
         buttons.Controls.Add(_btnOk);
         buttons.Controls.Add(_btnCancel);
         buttonHost.Controls.Add(buttons);
-        AddRow(root, 26, "", buttonHost, null);
+        AddRow(root, 31, "", buttonHost, null);
 
         AcceptButton = _btnOk;
         CancelButton = _btnCancel;
@@ -234,6 +274,11 @@ public sealed class SettingsForm : Form
         _netReconnectSeconds.Value = Math.Max(_netReconnectSeconds.Minimum, Math.Min(_netReconnectSeconds.Maximum, Settings.NetworkReconnectIntervalSeconds));
         _netTcpipPort.Value = Math.Max(_netTcpipPort.Minimum, Math.Min(_netTcpipPort.Maximum, Settings.NetworkTcpipPort));
         _netInstallTimeout.Value = Math.Max(_netInstallTimeout.Minimum, Math.Min(_netInstallTimeout.Maximum, Settings.NetworkInstallTimeoutSeconds));
+        _chkMdnsAuto.Checked = Settings.NetworkMdnsAutoConnect;
+        _netMdnsPoll.Value = Math.Max(_netMdnsPoll.Minimum, Math.Min(_netMdnsPoll.Maximum, Settings.NetworkMdnsPollSeconds));
+        _chkScanEnabled.Checked = Settings.NetworkScanEnabled;
+        _netScanTimeout.Value = Math.Max(_netScanTimeout.Minimum, Math.Min(_netScanTimeout.Maximum, Settings.NetworkScanTimeoutMs));
+        _netScanConcurrency.Value = Math.Max(_netScanConcurrency.Minimum, Math.Min(_netScanConcurrency.Maximum, Settings.NetworkScanConcurrency));
         UpdateResolved();
     }
 
@@ -375,6 +420,11 @@ public sealed class SettingsForm : Form
         Settings.NetworkReconnectIntervalSeconds = (int)_netReconnectSeconds.Value;
         Settings.NetworkTcpipPort = (int)_netTcpipPort.Value;
         Settings.NetworkInstallTimeoutSeconds = (int)_netInstallTimeout.Value;
+        Settings.NetworkMdnsAutoConnect = _chkMdnsAuto.Checked;
+        Settings.NetworkMdnsPollSeconds = (int)_netMdnsPoll.Value;
+        Settings.NetworkScanEnabled = _chkScanEnabled.Checked;
+        Settings.NetworkScanTimeoutMs = (int)_netScanTimeout.Value;
+        Settings.NetworkScanConcurrency = (int)_netScanConcurrency.Value;
 
         DialogResult = DialogResult.OK;
         Close();

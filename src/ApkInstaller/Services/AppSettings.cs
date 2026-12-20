@@ -81,6 +81,21 @@ public sealed class AppSettings
     /// <summary>网络设备安装超时（秒）：无线链路比 USB 慢，单独放宽。</summary>
     public int NetworkInstallTimeoutSeconds { get; set; } = 300;
 
+    /// <summary>N2：后台自动发现 mDNS 的无线调试连接服务，并跟随随机端口变化。</summary>
+    public bool NetworkMdnsAutoConnect { get; set; } = true;
+
+    /// <summary>N2：mDNS 发现轮询间隔（秒），独立于网络设备重连周期。</summary>
+    public int NetworkMdnsPollSeconds { get; set; } = 30;
+
+    /// <summary>N3：允许局域网扫描（默认关，显式点击才执行扫描）。</summary>
+    public bool NetworkScanEnabled { get; set; }
+
+    /// <summary>N3：单个 TCP 探测超时（毫秒）。</summary>
+    public int NetworkScanTimeoutMs { get; set; } = 300;
+
+    /// <summary>N3：探测并发上限。</summary>
+    public int NetworkScanConcurrency { get; set; } = 64;
+
     /// <summary>网络设备列表文件（默认 exe 同目录 network-adb.json）。</summary>
     [JsonIgnore]
     public string ResolvedNetworkAdbFile => Path.Combine(AppContext.BaseDirectory, "network-adb.json");
@@ -154,6 +169,12 @@ public sealed class AppSettings
         if (NetworkTcpipPort < 1 || NetworkTcpipPort > 65535) NetworkTcpipPort = 5555;
         if (NetworkInstallTimeoutSeconds < 10) NetworkInstallTimeoutSeconds = 300;
         if (NetworkInstallTimeoutSeconds > 3600) NetworkInstallTimeoutSeconds = 3600;
+        if (NetworkMdnsPollSeconds < 5) NetworkMdnsPollSeconds = 30;
+        if (NetworkMdnsPollSeconds > 3600) NetworkMdnsPollSeconds = 3600;
+        if (NetworkScanTimeoutMs < 50) NetworkScanTimeoutMs = 300;
+        if (NetworkScanTimeoutMs > 5000) NetworkScanTimeoutMs = 5000;
+        if (NetworkScanConcurrency < 1) NetworkScanConcurrency = 64;
+        if (NetworkScanConcurrency > 256) NetworkScanConcurrency = 256;
     }
 
     /// <summary>

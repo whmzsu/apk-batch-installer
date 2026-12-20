@@ -3,6 +3,8 @@
 ![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4)
 ![License](https://img.shields.io/badge/license-MIT-green)
+[![CI](https://github.com/whmzsu/apk-batch-installer/actions/workflows/ci.yml/badge.svg)](https://github.com/whmzsu/apk-batch-installer/actions/workflows/ci.yml)
+[![Release](https://github.com/whmzsu/apk-batch-installer/actions/workflows/release.yml/badge.svg)](https://github.com/whmzsu/apk-batch-installer/actions/workflows/release.yml)
 
 **Windows 原生 GUI 工具：通过 USB / 网络 ADB 把 APK 批量安装、定期更新到多台安卓设备。**
 
@@ -13,7 +15,7 @@
 - **批量安装**：多设备并发（默认 1，最稳）、同版本自动跳过、单台失败不影响其余设备、干跑预览、强制重装、跳过版本检测、装完自动启动 App
 - **APK 仓库**：多目录（一行一个）、扫描子目录、拖拽入库（只记路径不移动文件）、JSON 持久化与元数据缓存、文件变动自动刷新、大小/路径排序、右键批量操作
 - **设备管理**：在线 / 未授权 / 离线状态、未授权橙色提示与操作引导、隐藏干扰设备、全选 / 反选
-- **网络 ADB（无线调试）**：手动添加 IP + 端口（支持批量粘贴）、USB 一键转无线、已保存设备后台自动重连（退避 5→60 秒）、切回 USB、同设备 USB/无线折叠去重
+- **网络 ADB（无线调试）**：手动添加 IP + 端口（支持批量粘贴）、USB 一键转无线、已保存设备后台自动重连（退避 5→60 秒）、切回 USB、同设备 USB/无线折叠去重；Android 11+ 无线调试配对 + mDNS 随机端口自动跟随、局域网 5555 扫描批量发现
 - **自动更新**：监听插入自动装、定时窗口巡检、版本落后看板、灰度发布（灰度批零失败才全量）
 - **结果可追溯**：四维统计（总计 / 按设备 / 按 APK / 失败明细）、历史 CSV、实时日志
 - **失败可读**：把 `INSTALL_FAILED_*` 等错误码与连接类问题翻译成「原因 + 建议」，写进日志、统计和历史
@@ -27,7 +29,7 @@
 - **左：设备列表** —— 序列号 / 状态 / 型号 / Android 版本，行首勾选框为操作对象；右键可全选、反选、隐藏设备（不影响设备本身）
 - **中：APK 仓库** —— APK 文件 / 包名 / 版本名 / versionCode / 大小 / 绝对路径，点表头排序；支持右键全选 / 反选 / 移除条目 / 删除文件
 - **右：任务控制** —— 并发数、选项（强制重装、跳过版本检测、干跑、装完自启、监听模式）、开始安装 / 取消 / 回滚
-- **设备面板底部** ——「刷新设备」与「网络设备...」按钮（手动添加 IP + 端口、USB 一键转无线、管理无线设备）
+- **设备面板底部** ——「刷新设备」与「网络设备...」按钮（三个选项卡：手动添加 / USB 初始化、Android 11+ 配对 / mDNS、局域网扫描；下方是已保存无线设备列表）
 - **底部** —— 日志 / 统计 / 历史 / 版本看板
 - **顶部** —— APK 目录多行输入框、「添加目录...」「刷新仓库」「设置」
 - 设备列表右键菜单还提供「添加/管理网络设备（IP + 端口）...」
@@ -70,15 +72,35 @@
 
 ### 网络 ADB（无线调试）
 
-入口：设备面板下方「网络设备...」按钮，或设备列表右键「添加/管理网络设备（IP + 端口）...」。适合「插一次 USB 初始化，之后拔线在局域网里用」，不要求设备 root。
+入口：设备面板下方「网络设备...」按钮，或设备列表右键「添加/管理网络设备（IP + 端口）...」。适合「插一次 USB 初始化，之后拔线在局域网里用」，不要求设备 root。窗口顶部三个选项卡对应 N1 / N2 / N3，下方是已保存设备列表。
 
-- **手动添加（IP + 端口）**：对话框顶部填 IP 地址与端口（默认 `5555`），点「添加设备」立即保存并尝试连接；右侧文本框可**批量粘贴**，每行一个 `ip:port`（不带端口时使用左侧端口，`#` 开头为注释），适合一次录入多台盒子/手机。
-- **USB 一键转无线**：选择一台在线 USB 设备与端口，点「开启网络调试」（会先弹出安全确认）：程序读取设备 Wi‑Fi IP 与硬件序列号 → `adb tcpip <端口>` → `adb connect <IP>:<端口>`（失败自动重试 3 次）→ 保存。成功后 USB 会断开，可以拔掉 USB 线，设备以「在线·无线」出现在设备列表中。
-- **自动重连**：后台每 `NetworkReconnectIntervalSeconds`（默认 15 秒）检查一次已保存设备；掉线或 `offline` 残留会先清理再重连，失败按 5 / 10 / 20 / 40 / 60 秒退避；连续失败 3 次会提示「设备可能已重启，请用 USB 重新开启网络调试」。安装/卸载任务进行中时重连自动让路。
-- **已保存网络设备列表**：勾选 = 启用自动重连；可「立即重连」「断开」（断开并停用自动重连）「切回 USB 模式」（`adb usb` 并停用自动重连，之后需重新插 USB 开启网络调试）「移除」（断开并删除记录）。鼠标悬停可看硬件序列号、型号、最后在线时间、失败原因与下次重试时间。
-- **与现有功能的关系**：无线设备与 USB 设备在同一设备列表里，支持批量安装、版本看板、监听模式、定时窗口、灰度发布与历史记录；设备列表状态列显示「在线·无线 / 离线·无线」，状态栏显示「无线设备: N 在线 / M 已保存」。同一台设备同时插 USB 又连无线时，按硬件序列号折叠为一行并优先保留 USB。
+**① 手动添加 / USB 初始化（N1）**
+
+- **手动添加（IP + 端口）**：填 IP 地址与端口（默认 `5555`），点「添加设备」立即保存并尝试连接；文本框可**批量粘贴**，每行一个 `ip:port`（不带端口时使用左侧端口，`#` 开头为注释），适合一次录入多台盒子/手机。
+- **USB 一键转无线**：选择一台在线 USB 设备与端口，点「开启网络调试」（先弹安全确认）：读取 Wi‑Fi IP 与硬件序列号 → `adb tcpip <端口>` → `adb connect <IP>:<端口>`（失败重试 3 次）→ 保存。成功后 USB 会断开，可以拔线。
+
+**② Android 11+ 配对 / mDNS（N2）**
+
+无需插 USB 即可接入现代手机，且能自动跟上随机端口：
+
+- 设备打开「开发者选项 → 无线调试 → 使用配对码配对设备」，屏幕给出**配对 `ip:端口` 与 6 位配对码**。
+- 点「刷新 mDNS 服务」列出局域网内的 `_adb-tls-connect._tcp`（连接服务）与 `_adb-tls-pairing._tcp`（配对服务）；也可直接「连接选中服务」或「一键连接全部」。
+- 在上行填入配对地址与 6 位码，点「配对并连接」：程序执行 `adb pair`，再从 mDNS 找同实例的**连接服务**（配对端口 ≠ 连接端口，且每次开关无线调试都会变）→ `adb connect` → 保存为 `Source=Pair`。若 Windows 防火墙拦了 mDNS 或 adb 太旧，会提示在设备无线调试页面查看端口并用「手动添加」兜底。
+- **端口轮换自动跟随**（`NetworkMdnsAutoConnect`，默认开）：后台每 `NetworkMdnsPollSeconds`（默认 30 秒）轮询一次 mDNS，同 IP 的配对/mDNS 目标端口变化时自动改写端口、清理旧 adb 条目并落盘；新发现的连接服务自动加入并连接。
+
+**③ 局域网扫描（N3）**
+
+- 先在「设置 → 网络 ADB」勾选「允许局域网扫描」（默认关）；扫描**只在显式点「开始扫描」时执行**，不会后台自动发起。
+- 只扫本机活动网卡所在 `/24` 的指定端口（默认 5555），小并发 TCP 探测（默认超时 300ms、并发 64），最多 1024 个地址；结果列出来后可全选/反选，点「连接并添加勾选」逐台 `adb connect` 并保存为 `Source=Scan`。
+- 仅建议在可信局域网使用；跨网段 / 公网不做。
+
+**通用**
+
+- **自动重连**：后台每 `NetworkReconnectIntervalSeconds`（默认 15 秒）检查已保存设备；掉线或 `offline` 残留先清理再重连，失败按 5 / 10 / 20 / 40 / 60 秒退避；连续失败 3 次提示「设备可能已重启，请用 USB 重新开启网络调试」。安装/卸载任务进行中时重连与配对/扫描/连接操作一律让路。
+- **已保存网络设备列表**：勾选 = 启用自动重连；可「立即重连」「断开」「切回 USB 模式」「移除」。鼠标悬停可看来源、硬件序列号、型号、最后在线时间、失败原因与下次重试时间。
+- **与现有功能的关系**：无线设备与 USB 设备在同一设备列表里，支持批量安装、版本看板、监听模式、定时窗口、灰度发布与历史记录；状态列显示「在线·无线 / 离线·无线」，状态栏显示「无线设备: N 在线 / M 已保存」。同一台设备同时插 USB 又连无线时，按硬件序列号折叠为一行并优先保留 USB。
 - **隐藏语义**：在设备列表删除（隐藏）一台无线设备会同时停用它的自动重连；「恢复已隐藏设备」时重新启用。
-- **注意**：设备重启后 adbd 会回到 USB 模式，需要重新插 USB 开启网络调试（不依赖 root 时无解）；传统 `tcpip 5555` 为明文无认证，同局域网任何人都可控制设备，仅建议可信网络使用；Android 11+ 无线调试配对（`adb pair`）与 mDNS 随机端口跟随计划在 N2 实现。详见 [docs/NETWORK_ADB.md](docs/NETWORK_ADB.md)。
+- **注意**：传统 `tcpip 5555` 为明文无认证，同局域网任何人都可控制设备；Android 11+ 无线调试配对走 TLS，更安全。设备重启后传统 tcpip 模式会回到 USB，需要重新插 USB 开启（不依赖 root 时无解）；Android 11+ 则靠 mDNS 自动跟随端口。详见 [docs/NETWORK_ADB.md](docs/NETWORK_ADB.md)。
 
 ### 批量安装
 
@@ -112,7 +134,7 @@
 
 ### 设置
 
-主界面右上角「设置」可配置：adb / aapt 路径（含检测与恢复自动探测）、APK 目录相关、扫描子目录、目录变动自动刷新、历史 / 仓库文件位置、并发数、默认选项、自动更新全部参数、网络 ADB（重连间隔、转无线端口、无线安装超时）。设置保存在 exe 同目录的 `appsettings.json`，保存后立即生效；设置页底部的「当前解析」显示实际使用的 adb / aapt / 仓库文件完整路径。
+主界面右上角「设置」可配置：adb / aapt 路径（含检测与恢复自动探测）、APK 目录相关、扫描子目录、目录变动自动刷新、历史 / 仓库文件位置、并发数、默认选项、自动更新全部参数、网络 ADB（重连间隔、转无线端口、无线安装超时、mDNS 自动连接与轮询、局域网扫描开关与探测参数）。设置保存在 exe 同目录的 `appsettings.json`，保存后立即生效；设置页底部的「当前解析」显示实际使用的 adb / aapt / 仓库文件完整路径。
 
 ## 数据与配置
 
@@ -148,10 +170,16 @@
 | `NetworkReconnectIntervalSeconds` | `15` | 网络设备后台重连检查周期（秒） |
 | `NetworkTcpipPort` | `5555` | USB 一键转无线默认端口 |
 | `NetworkInstallTimeoutSeconds` | `300` | 网络设备安装超时（秒）；USB 仍为 120 秒 |
+| `NetworkMdnsAutoConnect` | `true` | N2：后台 mDNS 发现与随机端口自动跟随 |
+| `NetworkMdnsPollSeconds` | `30` | N2：mDNS 轮询间隔（秒） |
+| `NetworkScanEnabled` | `false` | N3：允许局域网扫描（默认关，手动点才执行） |
+| `NetworkScanTimeoutMs` | `300` | N3：单地址 TCP 探测超时（毫秒） |
+| `NetworkScanConcurrency` | `64` | N3：探测并发上限 |
 
 ## 已知限制
 
-- 仅支持 Windows（WinForms）；支持 USB ADB 与传统 `tcpip` 网络 ADB，暂不支持 Android 11+ 无线调试配对 / mDNS 自动发现 / 局域网扫描（N2/N3），也不做远程中继。
+- 仅支持 Windows（WinForms）；网络 ADB 覆盖传统 `tcpip`、Android 11+ 无线调试配对 / mDNS、局域网 /24 扫描，不做跨网段 / 公网 / 远程中继。
+- Windows 防火墙或旧版 platform-tools 可能拦/不支持 `adb mdns services`：配对可用手填兜底，端口跟随会失效，需手动改地址或重新配对。
 - 网络设备重启后 adbd 回到 USB 模式，需要重新插 USB 开启网络调试。
 - 监听 / 定时依赖程序保持打开，不常驻托盘，也不自启。
 - 不自动降级、不自动重试；回滚需手动操作并会清除应用数据。
@@ -169,8 +197,9 @@
 │   │                           #   AutoUpdateService / VersionChecker / RepositoryWatcher / InstallFailureDiagnoser ...
 │   └── Views/                  # 窗体与界面辅助：MainForm / SettingsForm / 列表排序与列宽
 ├── tests/ApkInstaller.Tests/   # 单元测试（xUnit）
-├── docs/                       # 架构设计（ARCHITECTURE.md）与路线图（ROADMAP.md）
-├── tools/publish.ps1           # 一键发布脚本（编译 → 测试 → 备份配置 → 发布 → 恢复配置）
+├── .github/workflows/          # CI（构建/测试/预发布产物）与 Release（线上发版）
+├── docs/                       # 架构设计（ARCHITECTURE.md）、路线图、网络 ADB 设计
+├── tools/publish.ps1           # 本地一键发布脚本（编译 → 测试 → 备份配置 → 发布 → 恢复配置）
 ├── archive/                    # 归档：初版 Bash 脚本及样例历史数据（行为参考）
 └── CHANGELOG.md                # 变更记录
 ```
@@ -206,6 +235,22 @@ dotnet publish src/ApkInstaller/ApkInstaller.csproj -c Release -o publish
 
 发布产物是单文件自包含的 `publish/ApkInstaller.exe`，双击即可运行；GitHub Release 里的资产就是这个 exe。
 
+### 线上构建与发版（GitHub Actions）
+
+正式发版**在线上完成**，本地不上传 exe：
+
+| 工作流 | 触发 | 结果 |
+|---|---|---|
+| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | push 到 `master` / PR / 手动 | 编译 → 152 项单测 → `dotnet publish`，上传 CI 预发布 exe 与测试结果 |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) | push `v*` 标签，或 Actions 手动填版本号 | 编译测试 → 单文件 exe → `SHA256SUMS.txt` + 配置模板 → `gh release create --generate-notes` 创建 Release |
+
+```bash
+git push origin master
+git tag v1.4.0 && git push origin v1.4.0   # 触发线上发版
+```
+
+也可以在 Actions → Release → Run workflow 里填 `1.4.0`，工作流自动建 `v1.4.0` 标签并发版。版本号经 `-p:Version` 写进 exe 的 ProductVersion；`contents: write` 用仓库自带的 `GITHUB_TOKEN`，无需额外密钥。详见 [.github/workflows/README.md](.github/workflows/README.md)。
+
 ## 路线图
 
 | 里程碑 | 内容 | 状态 |
@@ -215,11 +260,12 @@ dotnet publish src/ApkInstaller/ApkInstaller.csproj -c Release -o publish
 | 1.2 体验增补 | 目录变动自动刷新仓库、失败原因说明、未授权设备提示 | ✅ 已实现 |
 | 1.3 网络 ADB（N1） | 手动添加 IP+端口、USB 一键转无线、后台自动重连、切回 USB、无线标识与去重 | ✅ 已实现 |
 | 1.3.1 可靠性修复 | 统一任务忙信号、后台解析 aapt 不卡界面、发布链与 Release、仓库损坏备份、回滚重复卸载 | ✅ 已实现 |
+| 1.4 网络 ADB N2 / N3 | Android 11+ 配对 + mDNS 随机端口跟随、局域网 /24 扫描批量发现、GitHub Actions 线上发版 | ✅ 已实现 |
 | M2 运维增强 | 批量卸载 / 清数据 / 强停、批量 Shell、设备信息、分组标签、签名校验 | 后续 |
 | M3 诊断可视化 | logcat、截图 / 投屏、审计日志（失败诊断已以轻量方式落地） | 后续 |
 | M4 规模化与集成 | 托盘常驻、多配置档案、REST API、远程中继 | 可选 |
 
-「个人自用」场景的核心闭环已完整；网络 ADB 的 N2（Android 11+ 配对 + mDNS）与 N3（局域网扫描批量发现）以及 M2–M4 属于「有需要再做」的增强项，详见 [docs/ROADMAP.md](docs/ROADMAP.md) 与 [docs/NETWORK_ADB.md](docs/NETWORK_ADB.md)。
+「个人自用」场景的核心闭环与网络 ADB 三期（N1/N2/N3）均已完成；M2–M4 属于「有需要再做」的增强项，详见 [docs/ROADMAP.md](docs/ROADMAP.md) 与 [docs/NETWORK_ADB.md](docs/NETWORK_ADB.md)。
 
 ## 历史
 

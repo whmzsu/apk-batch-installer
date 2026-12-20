@@ -1,3 +1,5 @@
+using ApkInstaller.Models;
+
 namespace ApkInstaller.Services;
 
 /// <summary>一次 adb 操作的结果（connect / tcpip / usb），失败时带可读原因。</summary>
@@ -28,4 +30,15 @@ public interface INetworkAdbClient
 
     /// <summary>读取型号与 Android 版本。</summary>
     Task<(string? Model, string? Android)> GetDevicePropsAsync(string serial, CancellationToken ct = default);
+
+    // ---- N2：Android 11+ 无线调试配对与 mDNS 发现 ----
+
+    /// <summary>adb pair host:port code：用设备屏幕上的 6 位配对码完成 TLS 无线调试配对。（N2）</summary>
+    Task<AdbCommandResult> PairAsync(string endpoint, string code, CancellationToken ct = default);
+
+    /// <summary>
+    /// adb mdns services：列出局域网内 Android 无线调试服务。（N2）
+    /// adb 不支持或执行失败时返回空列表，不抛异常（Windows 防火墙可能拦 mDNS）。
+    /// </summary>
+    Task<IReadOnlyList<MdnsService>> ListMdnsServicesAsync(CancellationToken ct = default);
 }

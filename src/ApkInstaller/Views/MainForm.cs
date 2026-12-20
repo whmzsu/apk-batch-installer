@@ -423,6 +423,14 @@ public sealed class MainForm : Form
             IsBusy = _taskBusy.IsBusy,
             ReconnectInterval = TimeSpan.FromSeconds(Math.Max(3, s.NetworkReconnectIntervalSeconds)),
             IgnoredSerials = s.IgnoredDeviceSerials.ToList(),
+            // N2：Android 11+ 无线调试配对 / mDNS 端口跟随
+            MdnsAutoConnect = s.NetworkMdnsAutoConnect,
+            MdnsPollInterval = TimeSpan.FromSeconds(Math.Max(5, s.NetworkMdnsPollSeconds)),
+            // N3：局域网扫描（默认关，设置里显式开启）
+            ScanEnabled = s.NetworkScanEnabled,
+            ScanPort = s.NetworkTcpipPort,
+            ScanTimeoutMs = s.NetworkScanTimeoutMs,
+            ScanConcurrency = s.NetworkScanConcurrency,
         };
     }
 

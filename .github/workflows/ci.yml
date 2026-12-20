@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags-ignore: ['v*']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: 构建 / 测试 / 产出预发布 exe
+    runs-on: windows-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: 还原依赖
+        run: dotnet restore ApkInstaller.sln
+
+      - name: 编译（Release，0 警告）
+        run: dotnet build ApkInstaller.sln -c Release --no-restore --nologo
+
+      - name: 单元测试
+        run: dotnet test ApkInstaller.sln -c Release --no-build --nologo --logger "trx;LogFileName=test-results.trx"
+
+      - name: 上传测试结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ github.run_number }}
+          path: '**/TestResults/*.trx'
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: 发布单文件 exe（CI 预发布产物）
+        run: dotnet publish src/ApkInstaller/ApkInstaller.csproj -c Release -o ci-artifacts --nologo
+
+      - name: 上传预发布产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApkInstaller-ci-${{ github.sha }}
+          path: ci-artifacts/ApkInstaller.exe
+          if-no-files-found: error
+          retention-days: 14

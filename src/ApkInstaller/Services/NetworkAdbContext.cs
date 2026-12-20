@@ -39,4 +39,29 @@ public sealed class NetworkAdbContext
 
     /// <summary>已隐藏（从设备列表删除）的设备序列号（网络设备即 ip:port）。</summary>
     public IReadOnlyCollection<string> IgnoredSerials { get; init; } = Array.Empty<string>();
+
+    // ---- N2：Android 11+ 配对与 mDNS ----
+
+    /// <summary>后台自动发现 mDNS 的 connect 服务并自动连接 / 跟随随机端口变化。</summary>
+    public bool MdnsAutoConnect { get; init; } = true;
+
+    /// <summary>mDNS 发现轮询间隔（独立于 reconcile 周期，避免每 15 秒调一次 adb mdns）。</summary>
+    public TimeSpan MdnsPollInterval { get; init; } = TimeSpan.FromSeconds(30);
+
+    // ---- N3：局域网扫描 ----
+
+    /// <summary>是否允许局域网扫描（默认关，用户在设置里显式开启）。</summary>
+    public bool ScanEnabled { get; init; }
+
+    /// <summary>扫描的目标端口（默认 5555）。</summary>
+    public int ScanPort { get; init; } = 5555;
+
+    /// <summary>单个 TCP 探测超时（毫秒）。</summary>
+    public int ScanTimeoutMs { get; init; } = LanScanner.DefaultTimeoutMs;
+
+    /// <summary>探测并发上限。</summary>
+    public int ScanConcurrency { get; init; } = LanScanner.DefaultConcurrency;
+
+    /// <summary>一次最多探测多少个地址（防止误扫大网段）。</summary>
+    public int ScanMaxHosts { get; init; } = LanScanner.MaxHosts;
 }

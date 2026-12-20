@@ -26,7 +26,7 @@ public sealed class NetworkAdbTarget
 
     public DateTime? LastSeenUtc { get; set; }
 
-    /// <summary>来源：Manual / UsbBootstrap。</summary>
+    /// <summary>来源：Manual / UsbBootstrap / Pair / Mdns / Scan。</summary>
     public string Source { get; set; } = "Manual";
 
     [JsonIgnore]

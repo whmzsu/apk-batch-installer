@@ -1,5 +1,31 @@
 # 变更记录
 
+## [1.4.0] — 网络 ADB N2（Android 11+ 配对 + mDNS）与 N3（局域网扫描）+ 线上发版
+
+### 新增：N2 Android 11+ 无线调试配对与 mDNS 端口跟随
+- `INetworkAdbClient` 新增 `PairAsync`（`adb pair`）与 `ListMdnsServicesAsync`（`adb mdns services`）；`AdbClient` 实现并带 12s / 8s 超时，mDNS 不可用（旧版 adb / Windows 防火墙）时降级为空列表
+- `AdbOutputParser` 新增纯函数 `ParsePair` / `ParseMdnsServices`：按 token 特征兼容不同 platform-tools 的列顺序，识别 `_adb-tls-connect._tcp` / `_adb-tls-pairing._tcp`，去重并忽略其它 mDNS 广播
+- 新增 `Models/MdnsService`（服务类型 / 实例名 / 地址 / 端口）与 `Services/NetworkAdbResults.cs`（配对、mDNS、扫描结果记录）
+- `NetworkAdbService` 新增 `DiscoverMdnsAsync` / `PairAsync` / `ConnectMdnsAsync` / `ConnectMdnsServiceAsync`；配对成功后按实例名 + 同 IP 匹配 connect 服务（配对端口 ≠ 连接端口），`adb connect` 并保存为 `Source=Pair`；mDNS 不可用时给「手动添加」兜底指引
+- **端口轮换自动跟随**：后台 reconcile 按独立 `NetworkMdnsPollSeconds`（默认 30 秒）轮询 mDNS，同 IP 的 `Pair`/`Mdns` 目标端口变化时改写端口、清理旧端口 adb 条目并落盘；新发现的连接服务自动添加为 `Source=Mdns` 目标。在线目标不动，避免误切正在使用的链路
+- **N3 局域网扫描批量发现**：新增 `Services/LanScanner`（枚举本机活动网卡 /24、纯函数展开待探测地址、小并发 TCP 探测、可注入 probe、进度回报）；`NetworkAdbService` 新增 `ProbeLanAsync`（只探测不改状态）与 `AddScannedTargetsAsync`（逐台 `adb connect` 并保存 `Source=Scan`）
+- 所有新操作走 `_gate` 与统一任务忙信号，安装/自动更新进行中拒绝；扫描默认关闭，须在设置里显式开启且手动点击才执行
+- `NetworkAdbForm` 重排为三个选项卡：「手动添加 / USB 初始化」「Android 11+ 配对 / mDNS」（服务列表 + 连接选中 / 一键连接全部 + 手填配对地址/6 位码）「局域网扫描 (N3)」（端口、开始扫描、全选、连接并添加勾选），保留原有已保存设备列表与忙时拦截
+- 设置新增 `NetworkMdnsAutoConnect`(true) / `NetworkMdnsPollSeconds`(30) / `NetworkScanEnabled`(false) / `NetworkScanTimeoutMs`(300) / `NetworkScanConcurrency`(64)，`Normalize` 钳制，设置页增加对应区块
+
+### 新增：GitHub Actions 线上发版
+- `.github/workflows/ci.yml`：push/PR/手动触发 → 还原 → Release 编译 → 152 项单测 → `dotnet publish` → 上传 CI 预发布 exe 与测试结果
+- `.github/workflows/release.yml`：push `v*` 标签或手动填版本号 → 编译测试 → `-p:Version` 发布单文件 exe → 生成 `SHA256SUMS.txt`、附配置模板 → `gh release create --generate-notes` 线上建 Release 并上传资产（`contents: write` + `GITHUB_TOKEN`）
+- `.github/workflows/README.md` 说明触发方式与发版步骤；本地 `tools/publish.ps1` 保留作离线开发用
+
+### 测试
+- `NetworkAdbTests` 新增 30 项：pair / mDNS 输出解析、配对成功与失败路径、无效输入、mDNS 不可用手填兜底、忙碌拒绝、一键连接全部、后台 mDNS 自动添加与端口轮换落盘、轮询间隔、mDNS 关闭、`LanScanner` 网段展开与注入式探测、扫描开关/忙碌/结果、批量添加与错误行、N2/N3 设置默认值与钳制；测试 122 → 152 项全部通过
+
+### 文档
+- README / ROADMAP / `docs/NETWORK_ADB.md` / `docs/ARCHITECTURE.md` 同步 N2 / N3 与线上发版流程
+
+- 版本号 1.3.1 → 1.4.0
+
 ## [1.3.1] — 可靠性与交付链修复（项目审视后的三件事 + P1/P2 欠账）
 
 ### 修复

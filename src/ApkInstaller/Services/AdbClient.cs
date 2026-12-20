@@ -15,6 +15,8 @@ public sealed class AdbClient : IAdbClient, INetworkAdbClient
     private readonly int _networkTimeoutMs;
     private const int ConnectTimeoutMs = 8_000;
     private const int ShortShellTimeoutMs = 12_000;
+    private const int PairTimeoutMs = 12_000;
+    private const int MdnsTimeoutMs = 8_000;
 
     public AdbClient(string adbExe, int timeoutMs = 120_000, int networkTimeoutMs = 300_000)
     {
@@ -182,6 +184,44 @@ public sealed class AdbClient : IAdbClient, INetworkAdbClient
         catch
         {
             return null;
+        }
+    }
+
+    // ---------- N2：Android 11+ 无线调试配对与 mDNS ----------
+
+    public async Task<AdbCommandResult> PairAsync(string endpoint, string code, CancellationToken ct = default)
+    {
+        try
+        {
+            var args = $"pair {ProcessRunner.Quote(endpoint)} {ProcessRunner.Quote(code)}";
+            var (exitCode, output) = await ProcessRunner.RunAsync(_adbExe, args, ct, PairTimeoutMs).ConfigureAwait(false);
+            return AdbOutputParser.ParsePair(exitCode, output);
+        }
+        catch (TimeoutException)
+        {
+            return new AdbCommandResult(false, $"配对超时（{PairTimeoutMs / 1000} 秒），请确认配对码未过期");
+        }
+    }
+
+    public async Task<IReadOnlyList<MdnsService>> ListMdnsServicesAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var (_, output) = await ProcessRunner.RunAsync(_adbExe, "mdns services", ct, MdnsTimeoutMs).ConfigureAwait(false);
+            return AdbOutputParser.ParseMdnsServices(output);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Array.Empty<MdnsService>();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            // 旧版 adb 无 mdns 子命令、或 mDNS 被防火墙拦截：降级为空列表，由手填配对兜底
+            return Array.Empty<MdnsService>();
         }
     }
 

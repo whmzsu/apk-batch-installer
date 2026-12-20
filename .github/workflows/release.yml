@@ -1,0 +1,90 @@
+name: Release
+
+# 发版完全在线上完成：推 v* 标签，或在 Actions 页面手动运行并填版本号。
+# 工作流负责 编译 → 测试 → 发布单文件 exe → 校验和 → 创建 GitHub Release 并上传资产。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（如 1.4.0，会自动补成 v1.4.0 标签）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: 线上构建并发版
+    runs-on: windows-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 安装 .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: 解析版本号与标签
+        shell: pwsh
+        run: |
+          if ('${{ github.event_name }}' -eq 'workflow_dispatch') {
+            $v = '${{ inputs.version }}'.Trim()
+          } else {
+            $v = '${{ github.ref_name }}'.TrimStart('v')
+          }
+          if ($v -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') { throw "版本号不合法：$v（应为 1.4.0 形式）" }
+          "VERSION=$v"       | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TAG=v$v"           | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "发版版本 $v，标签 v$v"
+
+      - name: 还原 / 编译 / 测试
+        shell: pwsh
+        run: |
+          dotnet restore ApkInstaller.sln
+          if ($LASTEXITCODE -ne 0) { throw '还原失败' }
+          dotnet build ApkInstaller.sln -c Release --no-restore --nologo
+          if ($LASTEXITCODE -ne 0) { throw '编译失败' }
+          dotnet test ApkInstaller.sln -c Release --no-build --nologo
+          if ($LASTEXITCODE -ne 0) { throw '测试未通过，已停止发版' }
+
+      - name: 发布单文件 exe 并生成校验和
+        shell: pwsh
+        run: |
+          dotnet publish src/ApkInstaller/ApkInstaller.csproj -c Release -o release -p:Version=$env:VERSION --nologo
+          if ($LASTEXITCODE -ne 0) { throw '发布失败' }
+          $exe = Join-Path 'release' 'ApkInstaller.exe'
+          if (-not (Test-Path $exe)) { throw '未生成 ApkInstaller.exe' }
+          # csproj 里 appsettings.json 设了 CopyToPublishDirectory=Never（不覆盖用户配置），
+          # 这里只补一份干净的配置模板作为 Release 资产，便于首次使用。
+          Copy-Item 'src/ApkInstaller/appsettings.json' 'release/appsettings.json'
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  ApkInstaller.exe" | Out-File -FilePath 'release/SHA256SUMS.txt' -Encoding ascii
+          $size = [math]::Round((Get-Item $exe).Length / 1MB, 1)
+          "SIZE_MB=$size" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "ApkInstaller.exe  $size MB  sha256=$hash"
+
+      - name: 创建 GitHub Release 并上传资产
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create $env:TAG `
+            release/ApkInstaller.exe `
+            release/SHA256SUMS.txt `
+            release/appsettings.json `
+            --title "ApkInstaller v$env:VERSION" `
+            --generate-notes `
+            --target $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw '创建 Release 失败' }
+          Write-Host "已发布 v$env:VERSION（$env:SIZE_MB MB）"
