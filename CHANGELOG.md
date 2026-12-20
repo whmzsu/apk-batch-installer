@@ -1,5 +1,22 @@
 # 变更记录
 
+## [1.3.1] — 可靠性与交付链修复（项目审视后的三件事 + P1/P2 欠账）
+
+### 修复
+- **统一「任务忙」信号**（新增 `Services/TaskCoordinator`）：手动安装 / 自动更新推送进入 scope 登记忙，`NetworkAdbContext.IsBusy` 改为读它；`AutoUpdateService` 新增 `isNetworkBusy` 检查，`NetworkAdbService` 新增 `IsOperating`，两套后台循环双向互斥（此前自动更新推送时网络重连仍会 connect/disconnect）
+- **安装期间禁止切断网络设备**：`SetBusy` / `UpdateBusyControls` 统一按 `_manualBusy / _repoBusy / _taskBusy` 计算控件可用性，新增禁用「网络设备...」「刷新仓库」与 APK 拖拽；`NetworkAdbForm` 的添加 / 批量添加 / 转无线 / 重连 / 断开 / 切回 USB / 移除在忙时弹窗拦截；`NetworkAdbService` 的 `DisconnectTargetAsync` / `RemoveTargetAsync` / `SwitchToUsbAsync` 也在服务层加防御
+- **aapt 解析移出 UI 线程**：`LoadRepository` / `ScanDirectories` / `RefreshRepository` / `SyncRepositoryFromWatcher` / `AddDroppedApks` 改为 `async` + `Task.Run`（结果回 UI 线程刷新），解析期间用 `_repoBusy` 守卫并禁用会改动仓库的操作，期间到达的目录变动排队到解析结束后补做；`BuildAutoContext` 改读 `RefreshApkView` 算好的 `_autoApks` 快照，避免后台线程与文件同步并发读可变列表
+- **自动更新不再重复跑 aapt**：`InstallService` 新增可选 `preParsedApks`，`AutoUpdateService.RunTargetsAsync` 直接复用 `ctx.Apks`（仓库缓存里已解析好的每包最新 APK）
+- **回滚重复卸载**：卸载从「设备 × APK」内层循环提到 `RunAsync` 的设备维度（每台只卸载一次，且在所有安装任务启动前完成）；干跑不再真的卸载
+- **`ApkRepository.Load` 损坏容错**：与 `network-adb.json` 对称，反序列化失败时先备份为 `.corrupt` 并按空仓库启动，不立即覆盖原文件；`LoadWarning` 在界面日志提示
+- **移除硬编码本机路径**：`AppSettings.ResolveTool` 改为按 `ANDROID_HOME` / `ANDROID_SDK_ROOT` 环境变量 + 默认 SDK 位置探测 adb / aapt（与 README 描述一致），不再含作者机器绝对路径
+- **后台服务 Dispose 等待 loop 退出**后再释放 gate / CTS，避免后台仍使用已释放资源
+- **发布链**：`csproj` 的 `appsettings.json` 增加 `CopyToPublishDirectory="Never"`（publish 不再覆盖用户配置）；新增 `tools/publish.ps1` 一键完成「编译 → 测试 → 关闭占用进程 → 备份用户配置 → 发布 → 恢复配置」，首次发布自动补模板；建立 GitHub Release 资产，README 的快速开始链接可用
+- 版本号 1.3.0 → 1.3.1
+
+### 测试
+- 新增 `TaskCoordinatorTests`（6 项：进入/退出、嵌套、重复释放、Changed 只在 0↔非 0 触发、处理器异常不破坏计数、并发计数）、`InstallServiceTests` 3 项（回滚每台只卸载一次、干跑不卸载、预解析不重复调 parser）、`ApkRepositoryTests` 1 项（损坏文件备份）、`AutoUpdateServiceTests` 2 项（网络操作忙让路且不消耗 pending、coordinator 推送期间忙）、`NetworkAdbTests` 4 项（忙时拒绝断开/切回 USB/移除、IsOperating）；测试 106 → 122 项全部通过
+
 ## [1.3.0] — 网络 ADB（N1）
 
 ### 新增

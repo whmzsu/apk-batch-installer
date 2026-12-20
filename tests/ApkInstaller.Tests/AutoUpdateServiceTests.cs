@@ -85,6 +85,47 @@ public class AutoUpdateServiceTests
     }
 
     [Fact]
+    public async Task NetworkOperationBusy_MakesAutoUpdateYield_WithoutConsumingPending()
+    {
+        var now = new DateTime(2026, 1, 1, 12, 0, 0);
+        var adb = new FakeAdb();
+        adb.Devices.Add(Online("D1"));
+        var ctx = MakeContext(adb, new[] { Apk("app.apk") }, debounce: TimeSpan.FromSeconds(5));
+        var networkBusy = true;
+        using var svc = new AutoUpdateService(() => ctx, () => false, () => now, isNetworkBusy: () => networkBusy);
+
+        await svc.PollOnceAsync();                  // 发现设备，进入防抖
+        now = now.AddSeconds(6);
+        await svc.PollOnceAsync();                  // 到点，但网络设备正在 connect/disconnect → 让路
+        Assert.Empty(adb.InstallCalls);
+
+        networkBusy = false;
+        await svc.PollOnceAsync();                  // 不消耗 pending，下一轮补装
+        Assert.Single(adb.InstallCalls);
+    }
+
+    [Fact]
+    public async Task RunTargets_MarksCoordinatorBusyForWholePush()
+    {
+        var adb = new FakeAdb();
+        var apks = new[] { Apk("app.apk") };
+        var ctx = MakeContext(adb, apks);
+        var coordinator = new TaskCoordinator();
+        using var svc = new AutoUpdateService(() => ctx, () => false, coordinator: coordinator);
+
+        var observed = new List<bool>();
+        svc.ResultReported += _ => observed.Add(coordinator.IsBusy);
+
+        Assert.False(coordinator.IsBusy);
+        var result = await svc.RunTargetsAsync(ctx, new[] { Online("D1") }, "测试");
+
+        Assert.Equal(1, result.Total);
+        Assert.Single(observed);
+        Assert.True(observed[0]);      // 逐条结果回传时仍处于忙状态
+        Assert.False(coordinator.IsBusy); // 推送结束后释放
+    }
+
+    [Fact]
     public async Task Watch_WaitsForDebounce_ThenInstallsOnlyNewDevice()
     {
         var now = new DateTime(2026, 1, 1, 12, 0, 0);

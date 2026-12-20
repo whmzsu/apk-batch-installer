@@ -17,6 +17,8 @@ public sealed class AutoUpdateService : IDisposable
     private readonly Func<AutoUpdateContext> _contextProvider;
     private readonly Func<bool> _isManualBusy;
     private readonly Func<DateTime> _clock;
+    private readonly TaskCoordinator? _coordinator;
+    private readonly Func<bool>? _isNetworkBusy;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private readonly HashSet<string> _knownOnline = new(StringComparer.Ordinal);
@@ -30,11 +32,17 @@ public sealed class AutoUpdateService : IDisposable
     public AutoUpdateService(
         Func<AutoUpdateContext> contextProvider,
         Func<bool> isManualBusy,
-        Func<DateTime>? clock = null)
+        Func<DateTime>? clock = null,
+        TaskCoordinator? coordinator = null,
+        Func<bool>? isNetworkBusy = null)
     {
         _contextProvider = contextProvider;
         _isManualBusy = isManualBusy;
         _clock = clock ?? (() => DateTime.Now);
+        // 推送期间登记忙信号，供网络设备重连与界面按钮让路
+        _coordinator = coordinator;
+        // 网络设备服务正在 connect/disconnect 时，本轮自动更新也让路
+        _isNetworkBusy = isNetworkBusy;
     }
 
     /// <summary>日志消息（可能在后台线程触发）。</summary>
@@ -75,6 +83,10 @@ public sealed class AutoUpdateService : IDisposable
     public void Dispose()
     {
         Stop();
+        // 等 loop 真正退出再释放 gate：否则后台仍可能在使用已释放的信号量
+        try { _loop?.Wait(TimeSpan.FromSeconds(2)); }
+        catch (AggregateException) { /* loop 里已 catch 的取消异常 */ }
+        catch (ObjectDisposedException) { }
         _cts?.Dispose();
         _cts = null;
         _loop = null;
@@ -185,8 +197,8 @@ public sealed class AutoUpdateService : IDisposable
         }
 
         if (watchDue.Count == 0 && !scheduleDue) return;
-        // 手动安装进行中：不消耗 pending / 定时点，下轮再试
-        if (_isManualBusy()) return;
+        // 手动安装或网络设备连接操作进行中：不消耗 pending / 定时点，下轮再试
+        if (_isManualBusy() || (_isNetworkBusy?.Invoke() ?? false)) return;
         if (!await _gate.WaitAsync(0, ct).ConfigureAwait(false)) return;
 
         try
@@ -235,6 +247,9 @@ public sealed class AutoUpdateService : IDisposable
         string reason,
         CancellationToken ct = default)
     {
+        // 整个推送期间登记「任务忙」，网络设备后台重连与界面破坏性操作据此让路
+        using var busyScope = _coordinator?.Enter();
+
         var apks = ctx.Apks;
         if (apks.Count == 0)
         {
@@ -244,8 +259,9 @@ public sealed class AutoUpdateService : IDisposable
             return empty;
         }
 
+        // ctx.Apks 已是仓库元数据缓存里解析好的最新包，直接复用，避免每轮重复跑一遍 aapt
         var source = new ListApkSource(apks.Select(a => a.Path).ToList());
-        var installer = new InstallService(ctx.Adb, ctx.Parser, source, ctx.History);
+        var installer = new InstallService(ctx.Adb, ctx.Parser, source, ctx.History, preParsedApks: apks);
         var options = new InstallOptions
         {
             Jobs = Math.Max(1, ctx.Jobs),

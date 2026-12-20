@@ -16,6 +16,7 @@ public sealed class NetworkAdbForm : Form
 
     private readonly NetworkAdbService _service;
     private readonly IAdbClient _adb;
+    private readonly Func<bool>? _isBusy;
 
     private readonly ListView _list = new();
     private readonly TextBox _hostBox = new();
@@ -35,10 +36,12 @@ public sealed class NetworkAdbForm : Form
     private readonly Button _btnClose = new();
     private bool _filling;
 
-    public NetworkAdbForm(NetworkAdbService service, IAdbClient adb, int defaultTcpipPort)
+    /// <param name="isBusy">宿主提供的统一任务忙信号；忙时拒绝会断开/切换设备的操作。</param>
+    public NetworkAdbForm(NetworkAdbService service, IAdbClient adb, int defaultTcpipPort, Func<bool>? isBusy = null)
     {
         _service = service;
         _adb = adb;
+        _isBusy = isBusy;
 
         Text = "网络设备（网络 ADB）";
         Width = 820;
@@ -349,6 +352,16 @@ public sealed class NetworkAdbForm : Form
         _btnRemove.Enabled = hasSelection;
     }
 
+    /// <summary>安装/自动更新进行中时拦截会切断设备链路的操作，避免批量装到一半被断开。</summary>
+    private bool BusyRejected()
+    {
+        if (_isBusy?.Invoke() != true) return false;
+        MessageBox.Show(this,
+            "当前有安装或自动更新任务正在进行，为避免中断正在安装的设备，请等任务结束后再操作网络设备。",
+            "任务进行中", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        return true;
+    }
+
     private NetworkAdbTarget? SelectedTarget()
     {
         return _list.SelectedItems.Count > 0 ? _list.SelectedItems[0].Tag as NetworkAdbTarget : null;
@@ -477,6 +490,7 @@ public sealed class NetworkAdbForm : Form
 
     private async Task AddSingleAsync()
     {
+        if (BusyRejected()) return;
         var rawHost = _hostBox.Text.Trim();
         if (rawHost.Length == 0)
         {
@@ -522,6 +536,7 @@ public sealed class NetworkAdbForm : Form
 
     private void AddBatch()
     {
+        if (BusyRejected()) return;
         var lines = _batchBox.Text
             .Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.RemoveEmptyEntries)
             .Select(l => l.Trim())
@@ -578,6 +593,7 @@ public sealed class NetworkAdbForm : Form
 
     private async Task BootstrapAsync()
     {
+        if (BusyRejected()) return;
         if (_usbCombo.SelectedItem is not UsbItem item)
         {
             SetStatus("请先选择一台在线的 USB 设备（插好 USB 并在设备上允许调试）");
@@ -614,6 +630,7 @@ public sealed class NetworkAdbForm : Form
 
     private async Task ReconnectSelectedAsync()
     {
+        if (BusyRejected()) return;
         var target = SelectedTarget();
         if (target == null) return;
         _btnReconnect.Enabled = false;
@@ -635,6 +652,7 @@ public sealed class NetworkAdbForm : Form
 
     private async Task DisconnectSelectedAsync()
     {
+        if (BusyRejected()) return;
         var target = SelectedTarget();
         if (target == null) return;
         _btnDisconnect.Enabled = false;
@@ -655,6 +673,7 @@ public sealed class NetworkAdbForm : Form
 
     private async Task SwitchToUsbSelectedAsync()
     {
+        if (BusyRejected()) return;
         var target = SelectedTarget();
         if (target == null) return;
         var confirm = MessageBox.Show(this,
@@ -683,6 +702,7 @@ public sealed class NetworkAdbForm : Form
 
     private async Task RemoveSelectedAsync()
     {
+        if (BusyRejected()) return;
         var target = SelectedTarget();
         if (target == null) return;
         var confirm = MessageBox.Show(this,

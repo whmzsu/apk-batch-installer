@@ -44,6 +44,12 @@ public sealed class NetworkAdbService : IDisposable
 
     public bool IsRunning => _loop is { IsCompleted: false };
 
+    /// <summary>
+    /// 是否正在执行会操作 adb 连接的任务（reconcile / 断开 / 切回 USB 等）。
+    /// 自动更新轮询据此让路，避免 connect/disconnect 与安装撞车。
+    /// </summary>
+    public bool IsOperating => _gate.CurrentCount == 0;
+
     public string? LoadWarning => _store.LoadWarning;
 
     public int TargetCount
@@ -87,6 +93,10 @@ public sealed class NetworkAdbService : IDisposable
     public void Dispose()
     {
         Stop();
+        // 等 loop 退出，避免释放后后台仍在使用 _gate 或回调 UI
+        try { _loop?.Wait(TimeSpan.FromSeconds(2)); }
+        catch (AggregateException) { /* 取消异常已由 loop 内部处理 */ }
+        catch (ObjectDisposedException) { }
         _cts?.Dispose();
         _cts = null;
         _loop = null;
@@ -254,6 +264,8 @@ public sealed class NetworkAdbService : IDisposable
         {
             var ep = endpoint.Trim();
             var ctx = _contextProvider();
+            if (ctx.IsBusy)
+                return new AdbCommandResult(false, "当前有安装/自动更新任务正在进行，请稍后再试");
             try { await ctx.NetworkAdb.DisconnectAsync(ep, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { throw; }
             catch { /* 断开失败不阻塞状态更新 */ }
@@ -295,6 +307,11 @@ public sealed class NetworkAdbService : IDisposable
             if (target == null) return;
 
             var ctx = _contextProvider();
+            if (ctx.IsBusy)
+            {
+                EmitLog(AutoUpdateLogLevel.Warn, "当前有安装/自动更新任务正在进行，已取消移除网络设备操作");
+                return;
+            }
             try { await ctx.NetworkAdb.DisconnectAsync(target.Endpoint, ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { throw; }
             catch { /* 忽略 */ }
@@ -327,6 +344,8 @@ public sealed class NetworkAdbService : IDisposable
             if (target == null) return new AdbCommandResult(false, "未找到该网络设备");
 
             var ctx = _contextProvider();
+            if (ctx.IsBusy)
+                return new AdbCommandResult(false, "当前有安装/自动更新任务正在进行，请稍后再试");
             AdbCommandResult result;
             try
             {

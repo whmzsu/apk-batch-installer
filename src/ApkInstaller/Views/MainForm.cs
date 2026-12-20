@@ -25,6 +25,7 @@ public sealed class MainForm : Form
     private readonly Button _btnRefresh = new();
     private readonly Button _btnNetwork = new();
     private readonly Button _btnScan = new();
+    private readonly Button _btnRescan = new();
     private readonly Button _btnSettings = new();
     private readonly ToolStripStatusLabel _statusHint = new() { ForeColor = Color.DimGray };
     private readonly Button _btnStart = new();
@@ -57,9 +58,15 @@ public sealed class MainForm : Form
     private bool _networkSyncPending;
     private readonly Dictionary<string, string> _usbHwCache = new(StringComparer.Ordinal);
 
+    // 统一「任务忙」信号：手动安装 / 自动更新推送登记 scope，网络设备重连与界面按钮据此让路
+    private readonly TaskCoordinator _taskBusy = new();
+    private bool _manualBusy;
+    private bool _repoBusy;
     private bool _loadingSettings;
     private CancellationTokenSource? _cts;
     private IReadOnlyList<ApkInfo> _apks = Array.Empty<ApkInfo>();
+    /// <summary>仓库每包最新 APK 的快照，供后台自动更新上下文读取（UI 线程写入、后台线程只读引用）。</summary>
+    private IReadOnlyList<ApkInfo> _autoApks = Array.Empty<ApkInfo>();
     private List<string> _apkDirs = new();
     private ListViewColumnSizer? _deviceSizer;
     private ListViewColumnSizer? _apkSizer;
@@ -88,6 +95,19 @@ public sealed class MainForm : Form
 
         BuildUi();
 
+        // 统一忙信号：自动更新推送（后台线程）开始/结束时同步主界面按钮可用性
+        _taskBusy.Changed += () =>
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(UpdateBusyControls)); }
+                catch (InvalidOperationException) { }
+                return;
+            }
+            UpdateBusyControls();
+        };
+
         // 网络设备服务：启动时立即加载 network-adb.json，首次显示后开始后台重连循环
         _networkAdb = new NetworkAdbService(_settings.ResolvedNetworkAdbFile, BuildNetworkContext);
         _networkAdb.Log += OnNetworkLog;
@@ -108,13 +128,13 @@ public sealed class MainForm : Form
         // 关闭时停止自动更新轮询并取消手动任务（避免后台 adb 进程残留）
         FormClosed += (_, _) =>
         {
+            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
             _autoUpdate?.Dispose();
             _autoUpdate = null;
             _networkAdb?.Dispose();
             _networkAdb = null;
             _repoWatcher?.Dispose();
             _repoWatcher = null;
-            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
         };
     }
 
@@ -164,9 +184,8 @@ public sealed class MainForm : Form
     private AutoUpdateContext BuildAutoContext()
     {
         var s = _settings;
-        var apks = _repo == null
-            ? Array.Empty<ApkInfo>()
-            : ApkSelection.LatestPerPackage(_repo.Entries.Select(e => e.ToApkInfo()));
+        // 用仓库刷新时算好的快照，避免后台轮询线程与仓库文件同步并发读同一个可变列表
+        var apks = _autoApks;
 
         return new AutoUpdateContext
         {
@@ -200,7 +219,11 @@ public sealed class MainForm : Form
             return;
         }
 
-        var service = new AutoUpdateService(BuildAutoContext, () => _cts != null);
+        var service = new AutoUpdateService(
+            BuildAutoContext,
+            () => _cts != null,
+            coordinator: _taskBusy,
+            isNetworkBusy: () => _networkAdb?.IsOperating ?? false);
         service.Log += (level, message) => LogLine($"[自动更新] {message}", level switch
         {
             AutoUpdateLogLevel.Ok => Color.Green,
@@ -397,7 +420,7 @@ public sealed class MainForm : Form
         {
             Adb = _adb,
             NetworkAdb = _adb,
-            IsBusy = _cts != null,
+            IsBusy = _taskBusy.IsBusy,
             ReconnectInterval = TimeSpan.FromSeconds(Math.Max(3, s.NetworkReconnectIntervalSeconds)),
             IgnoredSerials = s.IgnoredDeviceSerials.ToList(),
         };
@@ -546,7 +569,9 @@ public sealed class MainForm : Form
     private void OpenNetworkForm()
     {
         if (_networkAdb == null) return;
-        using var dlg = new NetworkAdbForm(_networkAdb, _adb, _settings.NetworkTcpipPort);
+        using var dlg = new NetworkAdbForm(
+            _networkAdb, _adb, _settings.NetworkTcpipPort,
+            isBusy: () => _taskBusy.IsBusy || _manualBusy || _repoBusy);
         dlg.ShowDialog(this);
         // 对话框关闭后兜底同步一次（防止最后一次 Changed 在关闭瞬间被丢弃）
         OnNetworkChanged();
@@ -626,7 +651,7 @@ public sealed class MainForm : Form
 
     private void UpdateVersionButtons()
     {
-        var busy = _cts != null || _checkingVersions;
+        var busy = _manualBusy || _repoBusy || _taskBusy.IsBusy || _checkingVersions;
         _btnCheckVersions.Enabled = !busy;
         _btnUpdateOutdated.Enabled = !busy && _versionRows.Any(r => r.IsOutdated);
     }
@@ -833,9 +858,15 @@ public sealed class MainForm : Form
         btnAddDir.Click += (_, _) => AddDirectoryFromDialog();
         buttonCol.Controls.Add(btnAddDir, 0, 0);
 
-        var btnRescan = MakeTopButton("刷新仓库");
-        btnRescan.Click += (_, _) => RefreshRepository();
-        buttonCol.Controls.Add(btnRescan, 0, 1);
+        _btnRescan.Text = "刷新仓库";
+        _btnRescan.AutoSize = true;
+        _btnRescan.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _btnRescan.Dock = DockStyle.Fill;
+        _btnRescan.MinimumSize = new Size(104, 28);
+        _btnRescan.Margin = new Padding(0, 0, 0, 4);
+        _btnRescan.TextAlign = ContentAlignment.MiddleCenter;
+        _btnRescan.Click += (_, _) => RefreshRepository();
+        buttonCol.Controls.Add(_btnRescan, 0, 1);
 
         _btnSettings.Text = "设置";
         _btnSettings.AutoSize = true;
@@ -1323,55 +1354,75 @@ public sealed class MainForm : Form
         SetStatus($"已反选：当前勾选 {_apkList.CheckedItems.Count} / {_apkList.Items.Count} 个 APK");
     }
 
-    private void AddDroppedApks(IEnumerable<string> drops)
+    private async void AddDroppedApks(IEnumerable<string> drops)
     {
-        if (_repo == null) return;
-        var addedApks = new List<ApkInfo>();
-        foreach (var drop in drops)
-        {
-            IEnumerable<string> files;
-            if (Directory.Exists(drop))
-                files = Directory.EnumerateFiles(drop, "*.apk",
-                    _chkRecursive.Checked ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly);
-            else if (File.Exists(drop) && drop.EndsWith(".apk", StringComparison.OrdinalIgnoreCase))
-                files = new[] { drop };
-            else
-                continue;
-
-            foreach (var file in files)
-            {
-                var full = Path.GetFullPath(file);
-                // 位于已配置 APK 目录内则归目录管理，否则记为手动添加；仓库内一视同仁
-                var source = IsUnderConfiguredDirectory(full)
-                    ? ApkSourceKind.Directory
-                    : ApkSourceKind.Manual;
-                var entry = _repo.TryAdd(full, source, _parser);
-                if (entry != null) addedApks.Add(entry.ToApkInfo());
-            }
-        }
-
-        if (addedApks.Count == 0)
-        {
-            LogLine("拖拽：没有新增 APK（不是 .apk 文件，或已在仓库中）", Color.DimGray);
-            return;
-        }
-
-        SaveRepositoryQuietly();
-
-        // 只插入新增项，不重扫目录
-        _apkList.BeginUpdate();
+        if (_repo == null || _repoBusy) return;
+        var repo = _repo;
+        var recursive = _chkRecursive.Checked;
+        var dropsList = drops.ToList();
+        SetRepoBusy(true);
         try
         {
-            foreach (var apk in addedApks) _apkList.Items.Add(CreateApkItem(apk));
+            var addedApks = await Task.Run(() =>
+            {
+                var added = new List<ApkInfo>();
+                foreach (var drop in dropsList)
+                {
+                    IEnumerable<string> files;
+                    if (Directory.Exists(drop))
+                        files = Directory.EnumerateFiles(drop, "*.apk",
+                            recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly);
+                    else if (File.Exists(drop) && drop.EndsWith(".apk", StringComparison.OrdinalIgnoreCase))
+                        files = new[] { drop };
+                    else
+                        continue;
+
+                    foreach (var file in files)
+                    {
+                        var full = Path.GetFullPath(file);
+                        // 位于已配置 APK 目录内则归目录管理，否则记为手动添加；仓库内一视同仁
+                        var source = IsUnderConfiguredDirectory(full)
+                            ? ApkSourceKind.Directory
+                            : ApkSourceKind.Manual;
+                        var entry = repo.TryAdd(full, source, _parser);
+                        if (entry != null) added.Add(entry.ToApkInfo());
+                    }
+                }
+                return added;
+            }).ConfigureAwait(true);
+
+            if (addedApks.Count == 0)
+            {
+                LogLine("拖拽：没有新增 APK（不是 .apk 文件，或已在仓库中）", Color.DimGray);
+                return;
+            }
+
+            SaveRepositoryQuietly();
+
+            // 只插入新增项，不重扫目录
+            _apkList.BeginUpdate();
+            try
+            {
+                foreach (var apk in addedApks) _apkList.Items.Add(CreateApkItem(apk));
+            }
+            finally
+            {
+                _apkList.EndUpdate();
+            }
+            _apks = repo.Entries.Select(e => e.ToApkInfo()).ToList();
+            _autoApks = ApkSelection.LatestPerPackage(_apks);
+            ApplyApkSort();
+            SetStatus($"已添加 {addedApks.Count} 个 APK 到仓库（共 {repo.Count} 个）");
+            LogLine($"拖拽添加 {addedApks.Count} 个 APK 路径（不移动文件，仓库共 {repo.Count} 个）", Color.Green);
+        }
+        catch (Exception ex)
+        {
+            LogLine("拖拽添加 APK 失败: " + ex.Message, Color.Red);
         }
         finally
         {
-            _apkList.EndUpdate();
+            SetRepoBusy(false);
         }
-        _apks = _repo.Entries.Select(e => e.ToApkInfo()).ToList();
-        ApplyApkSort();
-        SetStatus($"已添加 {addedApks.Count} 个 APK 到仓库（共 {_repo.Count} 个）");
-        LogLine($"拖拽添加 {addedApks.Count} 个 APK 路径（不移动文件，仓库共 {_repo.Count} 个）", Color.Green);
     }
 
     // 高亮（鼠标选中行）与勾选（复选框）分开处理，互不回退，避免误删
@@ -1646,7 +1697,7 @@ public sealed class MainForm : Form
             catch (InvalidOperationException) { /* 含 ObjectDisposedException（窗体已释放） */ }
             return;
         }
-        if (_cts != null)
+        if (_taskBusy.IsBusy || _repoBusy)
         {
             _repoRescanPending = true;
             return;
@@ -1655,23 +1706,32 @@ public sealed class MainForm : Form
     }
 
     /// <summary>目录变动后按当前目录做一次增量同步（新增/更新/移除），有变化才刷新界面并记录日志。</summary>
-    private void SyncRepositoryFromWatcher()
+    private async void SyncRepositoryFromWatcher()
     {
         if (_repo == null) return;
+        if (_repoBusy) { _repoRescanPending = true; return; }
+        var repo = _repo;
         var dirs = _apkDirs.Where(Directory.Exists).ToList();
         if (dirs.Count == 0) return;
+        var recursive = _settings.ScanSubdirectories;
+        SetRepoBusy(true);
         try
         {
-            var r = _repo.SyncDirectories(dirs, _settings.ScanSubdirectories, _parser);
+            // aapt 解析放到线程池，避免一次拷入多个 APK 时窗口无响应
+            var r = await Task.Run(() => repo.SyncDirectories(dirs, recursive, _parser)).ConfigureAwait(true);
             if (r.Added == 0 && r.Updated == 0 && r.Removed == 0) return;
             SaveRepositoryQuietly();
             RefreshApkView();
-            SetStatus($"APK 目录有变动，已自动刷新仓库：新增 {r.Added} / 更新 {r.Updated} / 移除 {r.Removed}（共 {_repo.Count} 个 APK）");
-            LogLine($"自动刷新仓库（目录文件变动）：新增 {r.Added}、更新 {r.Updated}、移除 {r.Removed}，仓库共 {_repo.Count} 个 APK", Color.DodgerBlue);
+            SetStatus($"APK 目录有变动，已自动刷新仓库：新增 {r.Added} / 更新 {r.Updated} / 移除 {r.Removed}（共 {repo.Count} 个 APK）");
+            LogLine($"自动刷新仓库（目录文件变动）：新增 {r.Added}、更新 {r.Updated}、移除 {r.Removed}，仓库共 {repo.Count} 个 APK", Color.DodgerBlue);
         }
         catch (Exception ex)
         {
             LogLine("自动刷新仓库失败: " + ex.Message, Color.Red);
+        }
+        finally
+        {
+            SetRepoBusy(false);
         }
     }
 
@@ -1716,67 +1776,91 @@ public sealed class MainForm : Form
         }
     }
 
-    /// <summary>加载仓库文件（不再每次启动全量扫描目录；首次无仓库文件时从 APK 目录导入一次）。</summary>
-    private void LoadRepository()
+    /// <summary>
+    /// 加载仓库文件（不再每次启动全量扫描目录；首次无仓库文件时从 APK 目录导入一次）。
+    /// aapt 解析在线程池执行，界面只在结果回来后刷新，首次导入大量 APK 也不会卡窗口。
+    /// </summary>
+    private async void LoadRepository()
     {
-        var repoPath = _settings.ResolvedRepositoryFile;
-        var repoExisted = File.Exists(repoPath);
-        _repo = new ApkRepository(repoPath);
-
-        var pruned = 0;
-        var refreshed = 0;
-        var changed = false;
+        if (_repoBusy) return;
+        SetRepoBusy(true);
         try
         {
-            var result = _repo.Load(_parser);
-            pruned = result.Pruned;
-            refreshed = result.Refreshed;
-            changed = result.Changed;
+            var repoPath = _settings.ResolvedRepositoryFile;
+            var repoExisted = File.Exists(repoPath);
+            _repo = new ApkRepository(repoPath);
+
+            var pruned = 0;
+            var refreshed = 0;
+            var changed = false;
+            try
+            {
+                var repo = _repo;
+                var result = await Task.Run(() => repo.Load(_parser)).ConfigureAwait(true);
+                pruned = result.Pruned;
+                refreshed = result.Refreshed;
+                changed = result.Changed;
+                if (repo.LoadWarning != null)
+                    LogLine(repo.LoadWarning + "（原文件已备份为 .corrupt）", Color.Orange);
+            }
+            catch (Exception ex)
+            {
+                LogLine("读取 APK 仓库文件失败，已按空仓库启动: " + ex.Message, Color.Red);
+                _repo = new ApkRepository(repoPath);
+            }
+
+            // 兼容旧版：把 appsettings.json 里的 ExtraApkPaths 迁移进仓库文件
+            if (_settings.ExtraApkPaths.Count > 0)
+            {
+                var extra = _settings.ExtraApkPaths.ToList();
+                var repo = _repo;
+                var legacy = await Task.Run(() => repo.ImportManual(extra, _parser)).ConfigureAwait(true);
+                if (legacy > 0)
+                {
+                    changed = true;
+                    LogLine($"已将 {legacy} 个旧版额外 APK 路径迁移到仓库文件", Color.Green);
+                }
+                _settings.ExtraApkPaths.Clear();
+                SaveSettingsQuietly();
+            }
+
+            // 首次使用（还没有仓库文件）：从当前 APK 目录列表导入一次，之后完全以仓库文件为准
+            if (!repoExisted)
+            {
+                var dirs = _apkDirs.ToList();
+                var recursive = _chkRecursive.Checked;
+                var repo = _repo;
+                var first = await Task.Run(() => repo.SyncDirectories(dirs, recursive, _parser)).ConfigureAwait(true);
+                if (first.Changed)
+                {
+                    changed = true;
+                    LogLine($"首次使用：已从 {dirs.Count} 个 APK 目录导入 {first.Added} 个 APK", Color.DodgerBlue);
+                }
+            }
+
+            if (changed) SaveRepositoryQuietly();
+            RefreshApkView();
+            LoadHistory();
+            var msg = $"仓库已加载 {_repo.Count} 个 APK";
+            if (pruned > 0) msg += $"，清理失效 {pruned} 个";
+            if (refreshed > 0) msg += $"，更新 {refreshed} 个";
+            SetStatus(msg);
+            if (pruned > 0) LogLine($"仓库清理了 {pruned} 个文件已不存在的条目", Color.DimGray);
         }
         catch (Exception ex)
         {
-            LogLine("读取 APK 仓库文件失败，已按空仓库启动: " + ex.Message, Color.Red);
-            _repo = new ApkRepository(repoPath);
+            LogLine("加载仓库失败: " + ex.Message, Color.Red);
         }
-
-        // 兼容旧版：把 appsettings.json 里的 ExtraApkPaths 迁移进仓库文件
-        if (_settings.ExtraApkPaths.Count > 0)
+        finally
         {
-            var legacy = _repo.ImportManual(_settings.ExtraApkPaths, _parser);
-            if (legacy > 0)
-            {
-                changed = true;
-                LogLine($"已将 {legacy} 个旧版额外 APK 路径迁移到仓库文件", Color.Green);
-            }
-            _settings.ExtraApkPaths.Clear();
-            SaveSettingsQuietly();
+            SetRepoBusy(false);
         }
-
-        // 首次使用（还没有仓库文件）：从当前 APK 目录列表导入一次，之后完全以仓库文件为准
-        if (!repoExisted)
-        {
-            var first = _repo.SyncDirectories(_apkDirs, _chkRecursive.Checked, _parser);
-            if (first.Changed)
-            {
-                changed = true;
-                LogLine($"首次使用：已从 {_apkDirs.Count} 个 APK 目录导入 {first.Added} 个 APK", Color.DodgerBlue);
-            }
-        }
-
-        if (changed) SaveRepositoryQuietly();
-        RefreshApkView();
-        LoadHistory();
-        var msg = $"仓库已加载 {_repo.Count} 个 APK";
-        if (pruned > 0) msg += $"，清理失效 {pruned} 个";
-        if (refreshed > 0) msg += $"，更新 {refreshed} 个";
-        SetStatus(msg);
-        if (pruned > 0) LogLine($"仓库清理了 {pruned} 个文件已不存在的条目", Color.DimGray);
     }
 
     /// <summary>「扫描目录」：按当前配置的全部目录同步目录来源条目，手动添加的条目不受影响。</summary>
-    private void ScanDirectories()
+    private async void ScanDirectories()
     {
-        if (_repo == null) return;
+        if (_repo == null || _repoBusy) return;
         if (_apkDirs.Count == 0)
         {
             LogLine("尚未配置 APK 目录", Color.Red);
@@ -1790,36 +1874,49 @@ public sealed class MainForm : Form
             SetStatus("APK 目录不存在");
             return;
         }
+        var repo = _repo;
+        var recursive = _chkRecursive.Checked;
+        SetRepoBusy(true);
         try
         {
-            var r = _repo.SyncDirectories(existing, _chkRecursive.Checked, _parser);
+            var r = await Task.Run(() => repo.SyncDirectories(existing, recursive, _parser)).ConfigureAwait(true);
             if (r.Changed) SaveRepositoryQuietly();
             RefreshApkView();
-            SetStatus($"扫描目录完成：{existing.Count} 个目录，仓库共 {_repo.Count} 个 APK（新增 {r.Added} / 更新 {r.Updated} / 移除 {r.Removed}）");
-            LogLine($"扫描目录（{string.Join("；", existing)}）：新增 {r.Added}、更新 {r.Updated}、移除 {r.Removed}，仓库共 {_repo.Count} 个 APK", Color.DodgerBlue);
+            SetStatus($"扫描目录完成：{existing.Count} 个目录，仓库共 {repo.Count} 个 APK（新增 {r.Added} / 更新 {r.Updated} / 移除 {r.Removed}）");
+            LogLine($"扫描目录（{string.Join("；", existing)}）：新增 {r.Added}、更新 {r.Updated}、移除 {r.Removed}，仓库共 {repo.Count} 个 APK", Color.DodgerBlue);
         }
         catch (Exception ex)
         {
             LogLine("扫描 APK 目录失败: " + ex.Message, Color.Red);
             SetStatus("扫描目录失败");
         }
+        finally
+        {
+            SetRepoBusy(false);
+        }
     }
 
     /// <summary>「刷新仓库」：校验所有条目文件是否存在、重解析变化过的文件；不重新枚举目录、不恢复已移除的条目。</summary>
-    private void RefreshRepository()
+    private async void RefreshRepository()
     {
-        if (_repo == null) return;
+        if (_repo == null || _repoBusy) return;
+        var repo = _repo;
+        SetRepoBusy(true);
         try
         {
-            var r = _repo.Refresh(_parser);
+            var r = await Task.Run(() => repo.Refresh(_parser)).ConfigureAwait(true);
             if (r.Changed) SaveRepositoryQuietly();
             RefreshApkView();
-            SetStatus($"仓库已刷新：共 {_repo.Count} 个 APK（更新 {r.Updated} / 移除失效 {r.Removed}）");
-            LogLine($"刷新仓库：更新 {r.Updated}、移除失效 {r.Removed}，当前 {_repo.Count} 个 APK", Color.DodgerBlue);
+            SetStatus($"仓库已刷新：共 {repo.Count} 个 APK（更新 {r.Updated} / 移除失效 {r.Removed}）");
+            LogLine($"刷新仓库：更新 {r.Updated}、移除失效 {r.Removed}，当前 {repo.Count} 个 APK", Color.DodgerBlue);
         }
         catch (Exception ex)
         {
             LogLine("刷新仓库失败: " + ex.Message, Color.Red);
+        }
+        finally
+        {
+            SetRepoBusy(false);
         }
     }
 
@@ -1834,6 +1931,7 @@ public sealed class MainForm : Form
         }
 
         _apks = _repo.Entries.Select(e => e.ToApkInfo()).ToList();
+        _autoApks = ApkSelection.LatestPerPackage(_apks);
         _apkList.BeginUpdate();
         try
         {
@@ -1971,6 +2069,9 @@ public sealed class MainForm : Form
         if (devices.Count == 0) { MessageBox.Show("请先勾选至少一台在线设备", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
         if (apks.Count == 0) { MessageBox.Show("请先勾选至少一个 APK", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
 
+        // 登记统一忙信号：网络设备后台重连与管理对话框据此让路
+        using var busyScope = _taskBusy.Enter();
+
         // 只安装选中的 APK（勾选项或版本看板指定的落后项），其余安装逻辑保持一致
         var selectedSource = new ListApkSource(apks.Select(a => a.Path).ToList());
         var installer = new InstallService(_adb, _parser, selectedSource, _history);
@@ -2089,14 +2190,43 @@ public sealed class MainForm : Form
         _statusLabel.Text = text;
     }
 
+    /// <summary>手动安装任务的忙状态；与仓库后台解析忙状态一起决定控件可用性。</summary>
     private void SetBusy(bool busy)
     {
         if (InvokeRequired) { BeginInvoke(new Action(() => SetBusy(busy))); return; }
+        _manualBusy = busy;
+        UpdateBusyControls();
+    }
+
+    /// <summary>仓库在后台解析 aapt / 同步文件期间，禁用会改动仓库或启动任务的操作。</summary>
+    private void SetRepoBusy(bool busy)
+    {
+        if (InvokeRequired) { BeginInvoke(new Action(() => SetRepoBusy(busy))); return; }
+        _repoBusy = busy;
+        UpdateBusyControls();
+        if (busy)
+        {
+            SetStatus("正在解析 APK 元数据（不阻塞界面）…");
+        }
+        else if (_repoRescanPending && !IsDisposed)
+        {
+            _repoRescanPending = false;
+            SyncRepositoryFromWatcher();
+        }
+    }
+
+    private void UpdateBusyControls()
+    {
+        var busy = _manualBusy || _repoBusy || _taskBusy.IsBusy;
         _btnStart.Enabled = !busy;
-        _btnCancel.Enabled = busy;
+        _btnCancel.Enabled = _manualBusy;
         _btnRollback.Enabled = !busy;
         _btnRefresh.Enabled = !busy;
+        _btnNetwork.Enabled = !busy;
         _btnScan.Enabled = !busy;
+        _btnRescan.Enabled = !busy;
+        _apkList.AllowDrop = !busy;
+        _apkList.Enabled = !_repoBusy;
         UpdateVersionButtons();
         UseWaitCursor = busy;
     }

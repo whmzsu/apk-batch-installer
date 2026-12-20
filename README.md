@@ -43,7 +43,7 @@
 
 ## 快速开始
 
-1. **获取程序**：从 Releases 下载 `ApkInstaller.exe`（单文件自包含，无需安装 .NET 运行时），放到任意目录双击运行；或按下方「开发」自行构建。
+1. **获取程序**：从 [Releases](https://github.com/whmzsu/apk-batch-installer/releases/latest) 下载 `ApkInstaller.exe`（单文件自包含，无需安装 .NET 运行时），放到任意目录双击运行；或按下方「开发」自行构建。
 2. **准备 APK**：启动后把 `.apk` 拖进「APK 仓库」窗口，或在顶部填写 / 添加 APK 目录（默认 `apks/`，相对 exe 所在目录）。目录里的 APK 会被自动扫描，之后拷入 / 替换 / 删除也会自动同步。
 3. **连接设备**：插上 USB 并在设备上点「允许 USB 调试」，点「刷新设备」。未授权的设备会以橙色「未授权·点允许」显示，在设备屏幕上允许后会自动变为在线。
 4. **开始安装**：勾选目标设备和要装的 APK，按需调整并发数和选项，点「开始安装」。
@@ -170,7 +170,7 @@
 │   └── Views/                  # 窗体与界面辅助：MainForm / SettingsForm / 列表排序与列宽
 ├── tests/ApkInstaller.Tests/   # 单元测试（xUnit）
 ├── docs/                       # 架构设计（ARCHITECTURE.md）与路线图（ROADMAP.md）
-├── tools/                      # 构建 / 发布辅助脚本（预留）
+├── tools/publish.ps1           # 一键发布脚本（编译 → 测试 → 备份配置 → 发布 → 恢复配置）
 ├── archive/                    # 归档：初版 Bash 脚本及样例历史数据（行为参考）
 └── CHANGELOG.md                # 变更记录
 ```
@@ -192,13 +192,19 @@ iwr https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1
 
 构建、测试与发布：
 
-```bash
+```powershell
+# 一条命令完成：编译 → 测试 → 备份 publish/appsettings.json → 发布 → 恢复配置
+powershell -ExecutionPolicy Bypass -File tools/publish.ps1
+
+# 或手动执行
 dotnet build ApkInstaller.sln
 dotnet test ApkInstaller.sln
 dotnet publish src/ApkInstaller/ApkInstaller.csproj -c Release -o publish
 ```
 
-`dotnet publish` 产出单文件自包含的 `publish/ApkInstaller.exe`，双击即可运行。
+`tools/publish.ps1` 会先关掉正在运行的 `ApkInstaller.exe`，发布前后备份 / 恢复 `publish/appsettings.json`（用户自己的 APK 目录配置），并在首次发布时补一份配置模板。`csproj` 中 `appsettings.json` 设置了 `CopyToPublishDirectory="Never"`，因此 `dotnet publish` 本身也不会覆盖用户配置。
+
+发布产物是单文件自包含的 `publish/ApkInstaller.exe`，双击即可运行；GitHub Release 里的资产就是这个 exe。
 
 ## 路线图
 
@@ -208,6 +214,7 @@ dotnet publish src/ApkInstaller/ApkInstaller.csproj -c Release -o publish
 | M1.1 自动更新 | 插入自动装（监听）、定时窗口、版本落后看板、灰度发布 | ✅ 已实现 |
 | 1.2 体验增补 | 目录变动自动刷新仓库、失败原因说明、未授权设备提示 | ✅ 已实现 |
 | 1.3 网络 ADB（N1） | 手动添加 IP+端口、USB 一键转无线、后台自动重连、切回 USB、无线标识与去重 | ✅ 已实现 |
+| 1.3.1 可靠性修复 | 统一任务忙信号、后台解析 aapt 不卡界面、发布链与 Release、仓库损坏备份、回滚重复卸载 | ✅ 已实现 |
 | M2 运维增强 | 批量卸载 / 清数据 / 强停、批量 Shell、设备信息、分组标签、签名校验 | 后续 |
 | M3 诊断可视化 | logcat、截图 / 投屏、审计日志（失败诊断已以轻量方式落地） | 后续 |
 | M4 规模化与集成 | 托盘常驻、多配置档案、REST API、远程中继 | 可选 |

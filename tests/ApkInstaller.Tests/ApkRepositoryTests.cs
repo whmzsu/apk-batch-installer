@@ -50,6 +50,25 @@ public class ApkRepositoryTests : IDisposable
     }
 
     [Fact]
+    public void Load_CorruptFile_BacksUpBeforeStartingEmpty()
+    {
+        const string broken = "{ this is not json";
+        File.WriteAllText(_repoFile, broken);
+        var repo = new ApkRepository(_repoFile);
+
+        var result = repo.Load(new FakeParser());
+
+        Assert.Equal(0, result.Count);
+        Assert.False(result.Changed);
+        Assert.Equal(0, repo.Count);
+        Assert.NotNull(repo.LoadWarning);
+        Assert.Contains("已按空仓库启动", repo.LoadWarning);
+        Assert.Equal(broken, File.ReadAllText(_repoFile + ".corrupt"));
+        // 不主动覆盖原文件，用户仍可从 .corrupt 里找回手动添加的条目
+        Assert.Equal(broken, File.ReadAllText(_repoFile));
+    }
+
+    [Fact]
     public void TryAdd_Manual_Persists_And_Load_UsesMetadataCache()
     {
         var a = Touch("ext/a.apk", "content-a");

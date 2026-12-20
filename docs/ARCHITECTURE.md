@@ -23,7 +23,9 @@ UI 层       Views/          设备面板 / APK 仓库 / 任务控制 / 日志�
 
 M1.1 / 1.2 在此骨架上增加的服务（均不反向依赖 UI）：
 
-- `AutoUpdateService`：后台轮询 `adb devices`，按监听 / 定时触发，复用 `InstallService` 执行；防抖、手动任务互斥、灰度拦截（`AutoCanaryCount`）都在此层；通过事件向 UI 回传日志、安装结果、设备新增与状态变化
+- `AutoUpdateService`：后台轮询 `adb devices`，按监听 / 定时触发，复用 `InstallService` 执行；防抖、任务互斥、灰度拦截（`AutoCanaryCount`）都在此层；通过事件向 UI 回传日志、安装结果、设备新增与状态变化
+- `TaskCoordinator`：统一「任务忙」计数（手动安装 / 自动更新推送进入 scope），网络 ADB 后台重连与界面按钮读取它决定让路；`AutoUpdateService` 与 `NetworkAdbService` 双向互斥，避免 `adb connect` / `disconnect` 与正在进行的安装撞车
+- `NetworkAdbService`：`network-adb.json` 目标持久化 + 后台 reconcile（退避 5→60 秒）、USB 一键转无线；破坏性操作在任务忙时拒绝
 - `VersionChecker` + `ApkSelection`：`LatestPerPackage` 选每包最新版，`VersionChecker` 并发比对在线设备已装版本，输出 `VersionCheckRow`（落后 / 最新 / 未安装 / 未知）
 - `ApkRepository`：仓库文件 `apk-repository.json` 的读写、元数据缓存、按目录增量同步
 - `RepositoryWatcher`：`FileSystemWatcher` 监听已配置 APK 目录，防抖后回调 UI 做增量同步

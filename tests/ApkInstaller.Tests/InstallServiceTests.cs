@@ -66,7 +66,12 @@ public class InstallServiceTests
     {
         private readonly IReadOnlyList<ApkInfo> _apks;
         public StubParser(IReadOnlyList<ApkInfo> apks) => _apks = apks;
-        public ApkInfo Parse(string apkPath) => _apks.First(a => a.Path == apkPath);
+        public int ParseCount { get; private set; }
+        public ApkInfo Parse(string apkPath)
+        {
+            ParseCount++;
+            return _apks.First(a => a.Path == apkPath);
+        }
     }
 
     private static ApkInfo MakeApk(string name, string pkg = "com.example.app", long code = 10) => new()
@@ -181,6 +186,59 @@ public class InstallServiceTests
 
         Assert.Equal(3, adb.UninstallCalls.Count);
         Assert.Equal(3, summary.Ok);
+    }
+
+    [Fact]
+    public async Task Downgrade_UninstallsOncePerDevice_WithMultipleApks()
+    {
+        // 回滚的卸载是设备维度动作：勾选 2 个 APK 时每台设备仍只卸载一次
+        var adb = new FakeAdb();
+        var svc = MakeService(adb, MakeApk("old.apk", code: 5), MakeApk("old2.apk", code: 6));
+
+        var summary = await svc.RunAsync(Devices, new InstallOptions
+        {
+            Downgrade = true,
+            DowngradePackage = "com.example.app",
+        });
+
+        Assert.Equal(3, adb.UninstallCalls.Count);
+        Assert.Equal(3, adb.UninstallCalls.Distinct().Count());
+        Assert.Equal(6, adb.InstallCalls.Count);
+        Assert.Equal(6, summary.Ok);
+    }
+
+    [Fact]
+    public async Task Downgrade_DryRun_DoesNotUninstall()
+    {
+        var adb = new FakeAdb();
+        var svc = MakeService(adb, MakeApk("old.apk", code: 5));
+
+        await svc.RunAsync(Devices, new InstallOptions
+        {
+            Downgrade = true,
+            DowngradePackage = "com.example.app",
+            DryRun = true,
+        });
+
+        Assert.Empty(adb.UninstallCalls);
+        Assert.Empty(adb.InstallCalls);
+    }
+
+    [Fact]
+    public async Task PreParsedApks_AreReused_WithoutCallingParserAgain()
+    {
+        // 自动更新把仓库缓存里已解析好的 APK 直接传进来，不应再跑一遍 aapt
+        var adb = new FakeAdb();
+        var apks = new[] { MakeApk("app.apk") };
+        var parser = new StubParser(apks);
+        var source = new MemorySource(apks[0].Path);
+        var history = new HistoryService(Path.Combine(Path.GetTempPath(), $"never-{Guid.NewGuid():N}.csv"));
+        var svc = new InstallService(adb, parser, source, history, preParsedApks: apks);
+
+        var summary = await svc.RunAsync(Devices, new InstallOptions());
+
+        Assert.Equal(3, summary.Ok);
+        Assert.Equal(0, parser.ParseCount);
     }
 
     [Fact]

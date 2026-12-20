@@ -32,15 +32,31 @@ public sealed class ApkRepository
     public IReadOnlyList<ApkRepositoryEntry> Entries => _entries;
     public int Count => _entries.Count;
 
+    /// <summary>加载时的问题说明（文件损坏已备份为 .corrupt），无问题为 null。</summary>
+    public string? LoadWarning { get; private set; }
+
     /// <summary>读取仓库文件：去重、清理文件已不存在的条目、对变化过的文件重解析元数据。</summary>
     public RepositoryLoadResult Load(IApkParser parser)
     {
         _entries.Clear();
+        LoadWarning = null;
         if (!File.Exists(_filePath))
             return new RepositoryLoadResult(0, 0, 0, false);
 
-        var doc = JsonSerializer.Deserialize<RepositoryDocument>(File.ReadAllText(_filePath), JsonOptions)
+        RepositoryDocument doc;
+        try
+        {
+            doc = JsonSerializer.Deserialize<RepositoryDocument>(File.ReadAllText(_filePath), JsonOptions)
                   ?? new RepositoryDocument();
+        }
+        catch (Exception ex)
+        {
+            // 与 network-adb.json 对称：先把损坏文件备份，再按空仓库启动，避免被后续 Save 直接覆盖
+            LoadWarning = $"读取 APK 仓库文件失败（已按空仓库启动）：{ex.Message}";
+            try { File.Copy(_filePath, _filePath + ".corrupt", overwrite: true); }
+            catch { /* 备份失败不影响启动 */ }
+            return new RepositoryLoadResult(0, 0, 0, false);
+        }
         var source = doc.Entries ?? new List<ApkRepositoryEntry>();
         var originalCount = source.Count;
         var pruned = 0;

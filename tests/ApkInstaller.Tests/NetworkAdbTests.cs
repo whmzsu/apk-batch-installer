@@ -543,4 +543,55 @@ public class NetworkAdbTests
         Assert.Equal(3600, s.NetworkReconnectIntervalSeconds);
         Assert.Equal(3600, s.NetworkInstallTimeoutSeconds);
     }
+
+    // ---------- 任务忙时拒绝破坏性操作 ----------
+
+    [Fact]
+    public async Task Disconnect_IsRejected_WhenTaskBusy()
+    {
+        using var h = new Harness();
+        h.Service.AddOrUpdateTarget("192.168.1.50", 5555);
+        h.Busy = true;
+
+        var r = await h.Service.DisconnectTargetAsync("192.168.1.50:5555");
+
+        Assert.False(r.Success);
+        Assert.Contains("任务", r.Message);
+        Assert.Empty(h.Adb.DisconnectCalls);
+        Assert.True(h.Service.GetTargets()[0].Enabled);
+    }
+
+    [Fact]
+    public async Task SwitchToUsb_IsRejected_WhenTaskBusy()
+    {
+        using var h = new Harness();
+        h.Service.AddOrUpdateTarget("192.168.1.50", 5555);
+        h.Busy = true;
+
+        var r = await h.Service.SwitchToUsbAsync("192.168.1.50:5555");
+
+        Assert.False(r.Success);
+        Assert.Empty(h.Adb.UsbCalls);
+        Assert.Empty(h.Adb.DisconnectCalls);
+    }
+
+    [Fact]
+    public async Task Remove_IsRejected_WhenTaskBusy()
+    {
+        using var h = new Harness();
+        h.Service.AddOrUpdateTarget("192.168.1.50", 5555);
+        h.Busy = true;
+
+        await h.Service.RemoveTargetAsync("192.168.1.50:5555");
+
+        Assert.Single(h.Service.GetTargets());
+        Assert.Empty(h.Adb.DisconnectCalls);
+    }
+
+    [Fact]
+    public void IsOperating_ReflectsGateOccupation()
+    {
+        using var h = new Harness();
+        Assert.False(h.Service.IsOperating);
+    }
 }

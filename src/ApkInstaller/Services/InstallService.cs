@@ -12,13 +12,24 @@ public sealed class InstallService
     private readonly IApkParser _parser;
     private readonly IApkSource _source;
     private readonly HistoryService _history;
+    private readonly IReadOnlyList<ApkInfo>? _preParsedApks;
 
-    public InstallService(IAdbClient adb, IApkParser parser, IApkSource source, HistoryService history)
+    /// <param name="preParsedApks">
+    /// 已解析好的 APK 元数据（如自动更新直接用仓库缓存的 LatestPerPackage 结果）。
+    /// 传入后跳过 aapt 解析；为空时按 <see cref="IApkSource"/> 列出的路径逐个解析。
+    /// </param>
+    public InstallService(
+        IAdbClient adb,
+        IApkParser parser,
+        IApkSource source,
+        HistoryService history,
+        IReadOnlyList<ApkInfo>? preParsedApks = null)
     {
         _adb = adb;
         _parser = parser;
         _source = source;
         _history = history;
+        _preParsedApks = preParsedApks;
     }
 
     /// <summary>APK 元数据准备完成后触发，参数为每个 APK 的解析结果。</summary>
@@ -40,9 +51,17 @@ public sealed class InstallService
         var paths = await _source.ListApksAsync(ct);
         if (paths.Count == 0) return summary;
 
-        // 预解析 APK 元数据（脚本要求并发前完成）
-        var apks = paths.Select(_parser.Parse).ToList();
+        // 预解析 APK 元数据（脚本要求并发前完成）；自动更新已带解析结果，直接复用
+        var apks = _preParsedApks ?? paths.Select(_parser.Parse).ToList();
         ApksPrepared?.Invoke(this, apks);
+
+        // 回滚的卸载属于「设备维度」动作：每台设备只卸载一次目标包，
+        // 且必须在所有安装任务启动前完成；干跑时不能真的卸载。
+        if (options.Downgrade && !options.DryRun && !string.IsNullOrEmpty(options.DowngradePackage))
+        {
+            await Task.WhenAll(online.Select(d =>
+                _adb.UninstallAsync(d.Serial, options.DowngradePackage!, ct))).ConfigureAwait(false);
+        }
 
         var checkVersion = !options.NoVersionCheck && !options.Downgrade;
         summary.VersionCheckEnabled = checkVersion;
@@ -113,10 +132,6 @@ public sealed class InstallService
         bool checkVersion,
         CancellationToken ct)
     {
-        // 回滚：先卸载（会丢数据）
-        if (options.Downgrade && !string.IsNullOrEmpty(options.DowngradePackage))
-            await _adb.UninstallAsync(serial, options.DowngradePackage!, ct);
-
         // 同版本跳过（回滚模式不做）
         if (checkVersion && !options.Force && apk.IsParsed)
         {

@@ -9,7 +9,7 @@
     <RootNamespace>ApkInstaller</RootNamespace>
     <AssemblyName>ApkInstaller</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.3.0</Version>
+    <Version>1.3.1</Version>
     <Authors>ApkInstaller</Authors>
     <Description>Windows 原生 GUI，通过 USB / 网络 ADB 批量安装 APK 到多台安卓设备</Description>
   </PropertyGroup>
@@ -23,8 +23,15 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
 
+  <!--
+    appsettings.json 进入 build 输出（开发调试用），但不进入 publish 输出：
+    绿色便携版的配置固定放 exe 同目录，发布时绝不能用模板覆盖用户已配置的目录。
+    首次发布若目录里没有配置，由 tools/publish.ps1 复制模板。
+  -->
   <ItemGroup>
-    <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="appsettings.json"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="Never" />
   </ItemGroup>
 
 </Project>

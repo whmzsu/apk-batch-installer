@@ -170,26 +170,33 @@ public sealed class AppSettings
     private static string ResolveTool(string exeName, string configured)
     {
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var candidates = new List<string>();
 
         // 配置里若给了绝对路径且存在，优先用
         if (!string.IsNullOrWhiteSpace(configured) && Path.IsPathRooted(configured) && File.Exists(configured))
             candidates.Add(configured);
 
-        // 常见安装位置（覆盖本机环境）
-        candidates.AddRange(new[]
+        // SDK 根目录候选：环境变量 → 默认安装位置（不写死任何本机绝对路径）
+        var sdkRoots = new List<string>();
+        foreach (var envName in new[] { "ANDROID_HOME", "ANDROID_SDK_ROOT" })
         {
-            $@"D:\workbuddy\common_tools\platform-tools\{exeName}",
-            Path.Combine(local, "Android", "Sdk", "platform-tools", exeName),
-            Path.Combine(user, "AppData", "Local", "Android", "Sdk", "platform-tools", exeName),
-        });
+            var root = Environment.GetEnvironmentVariable(envName);
+            if (!string.IsNullOrWhiteSpace(root)) sdkRoots.Add(root.Trim());
+        }
+        sdkRoots.Add(Path.Combine(local, "Android", "Sdk"));
+        sdkRoots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "AppData", "Local", "Android", "Sdk"));
+
+        foreach (var root in sdkRoots.Distinct(StringComparer.OrdinalIgnoreCase))
+            candidates.Add(Path.Combine(root, "platform-tools", exeName));
+
         if (exeName.Equals("aapt.exe", StringComparison.OrdinalIgnoreCase))
         {
             // aapt 在 build-tools/<版本>/ 下，挑版本号最大的
-            var btRoot = Path.Combine(local, "Android", "Sdk", "build-tools");
-            if (Directory.Exists(btRoot))
+            foreach (var root in sdkRoots.Distinct(StringComparer.OrdinalIgnoreCase))
             {
+                var btRoot = Path.Combine(root, "build-tools");
+                if (!Directory.Exists(btRoot)) continue;
                 foreach (var d in Directory.GetDirectories(btRoot).OrderByDescending(x => x))
                     candidates.Add(Path.Combine(d, "aapt.exe"));
             }
