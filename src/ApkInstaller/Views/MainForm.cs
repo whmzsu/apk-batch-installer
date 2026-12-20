@@ -35,6 +35,7 @@ public sealed class MainForm : Form
     private readonly CheckBox _chkNoVer = new();
     private readonly CheckBox _chkDry = new();
     private readonly CheckBox _chkLaunch = new();
+    private readonly CheckBox _chkWatching = new();
     private readonly TextBox _dirBox = new();
     private readonly TabControl _tabs = new();
 
@@ -116,6 +117,7 @@ public sealed class MainForm : Form
         _chkNoVer.Checked = settings.SkipVersionCheck;
         _chkDry.Checked = settings.DryRun;
         _chkLaunch.Checked = settings.LaunchAfterInstall;
+        _chkWatching.Checked = settings.AutoWatchEnabled;
         UpdateAutoStatus();
 
         if (!refresh) return;
@@ -473,26 +475,27 @@ public sealed class MainForm : Form
 
     private void BuildUi()
     {
-        // 顶部目录栏：多行文本框（一行一个目录，可手填）+ 右侧按钮列，用 TableLayoutPanel 排列避免缩放下重叠
+        // 顶部目录栏：多行文本框（一行一个目录，可手填）+ 右侧按钮列。
+        // 标签/按钮用 AutoSize 按字体测量，列宽与栏高随 DPI/字体自动撑开，避免高缩放下按钮文字被裁。
         var top = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 100,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 3,
             RowCount = 1,
             Padding = new Padding(10, 6, 10, 6),
         };
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110F));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108F));
-        top.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         top.Controls.Add(new Label
         {
             Text = "APK 目录:\n(每行一个)",
-            Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.TopLeft,
-            AutoSize = false,
+            AutoSize = true,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left,
             Margin = new Padding(0, 4, 8, 0),
         }, 0, 0);
 
@@ -501,46 +504,51 @@ public sealed class MainForm : Form
         _dirBox.WordWrap = false;
         _dirBox.ScrollBars = ScrollBars.Vertical;
         _dirBox.Dock = DockStyle.Fill;
+        _dirBox.MinimumSize = new Size(200, 84);
         _dirBox.Margin = new Padding(0, 0, 8, 0);
         _dirBox.Leave += (_, _) => ApplyDirectoriesFromBox();
         top.Controls.Add(_dirBox, 1, 0);
 
         var buttonCol = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
             ColumnCount = 1,
             RowCount = 3,
             Margin = new Padding(0),
         };
-        buttonCol.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        buttonCol.RowStyles.Add(new RowStyle(SizeType.Percent, 33.33F));
-        buttonCol.RowStyles.Add(new RowStyle(SizeType.Percent, 33.33F));
-        buttonCol.RowStyles.Add(new RowStyle(SizeType.Percent, 33.34F));
+        buttonCol.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        buttonCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        buttonCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        buttonCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var btnAddDir = new Button
+        Button MakeTopButton(string text) => new()
         {
-            Text = "添加目录...",
+            Text = text,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Fill,
-            AutoSize = false,
+            MinimumSize = new Size(104, 28),
             Margin = new Padding(0, 0, 0, 4),
+            TextAlign = ContentAlignment.MiddleCenter,
         };
+
+        var btnAddDir = MakeTopButton("添加目录...");
         btnAddDir.Click += (_, _) => AddDirectoryFromDialog();
         buttonCol.Controls.Add(btnAddDir, 0, 0);
 
-        var btnRescan = new Button
-        {
-            Text = "刷新仓库",
-            Dock = DockStyle.Fill,
-            AutoSize = false,
-            Margin = new Padding(0, 0, 0, 4),
-        };
+        var btnRescan = MakeTopButton("刷新仓库");
         btnRescan.Click += (_, _) => RefreshRepository();
         buttonCol.Controls.Add(btnRescan, 0, 1);
 
         _btnSettings.Text = "设置";
+        _btnSettings.AutoSize = true;
+        _btnSettings.AutoSizeMode = AutoSizeMode.GrowAndShrink;
         _btnSettings.Dock = DockStyle.Fill;
-        _btnSettings.AutoSize = false;
+        _btnSettings.MinimumSize = new Size(104, 28);
         _btnSettings.Margin = new Padding(0);
+        _btnSettings.TextAlign = ContentAlignment.MiddleCenter;
         _btnSettings.Click += (_, _) => OpenSettings();
         buttonCol.Controls.Add(_btnSettings, 0, 2);
 
@@ -1141,7 +1149,20 @@ public sealed class MainForm : Form
         _chkDry.Text = "干跑（只预览，不真装）";
         _chkDry.Left = 20; _chkDry.Top = y; _chkDry.AutoSize = true; inner.Controls.Add(_chkDry); y += 24;
         _chkLaunch.Text = "装完自动启动 App";
-        _chkLaunch.Left = 20; _chkLaunch.Top = y; _chkLaunch.AutoSize = true; inner.Controls.Add(_chkLaunch); y += 30;
+        _chkLaunch.Left = 20; _chkLaunch.Top = y; _chkLaunch.AutoSize = true; inner.Controls.Add(_chkLaunch); y += 24;
+        _chkWatching.Text = "监听模式（插上设备自动装）";
+        _chkWatching.Left = 20; _chkWatching.Top = y; _chkWatching.AutoSize = true;
+        _chkWatching.CheckedChanged += (_, _) =>
+        {
+            if (_loadingSettings) return;
+            if (_settings.AutoWatchEnabled == _chkWatching.Checked) return;
+            _settings.AutoWatchEnabled = _chkWatching.Checked;
+            SaveSettingsQuietly();
+            RestartAutoUpdate();
+            if (!_chkWatching.Checked)
+                LogLine("自动更新：监听模式已关闭", Color.DimGray);
+        };
+        inner.Controls.Add(_chkWatching); y += 30;
 
         inner.Controls.Add(new Label { Text = "并发数:", Left = 20, Top = y + 3, AutoSize = true });
         _jobs.Left = 90; _jobs.Top = y; _jobs.Width = 80; _jobs.Minimum = 1; _jobs.Maximum = 16; _jobs.Value = Math.Max(1, _settings.Jobs);
