@@ -350,7 +350,8 @@ public sealed class MainForm : Form
         _apkList.Columns.Add("包名", 170);
         _apkList.Columns.Add("版本名", 70);
         _apkList.Columns.Add("versionCode", 80);
-        _apkSizer = new ListViewColumnSizer(_apkList, new[] { 150, 170, 70, 80 });
+        _apkList.Columns.Add("大小", 70);
+        _apkSizer = new ListViewColumnSizer(_apkList, new[] { 150, 170, 70, 80, 70 });
 
         // 支持把资源管理器里的 .apk 直接拖进仓库：只记录路径，不移动文件
         _apkList.AllowDrop = true;
@@ -575,6 +576,7 @@ public sealed class MainForm : Form
                 item.SubItems.Add(apk.PackageName ?? "(解析失败)");
                 item.SubItems.Add(apk.VersionName ?? "");
                 item.SubItems.Add(apk.VersionCode?.ToString() ?? "");
+                item.SubItems.Add(apk.SizeText);
                 _apkList.Items.Add(item);
             }
             var extraCount = _settings.ExtraApkPaths.Count(File.Exists);

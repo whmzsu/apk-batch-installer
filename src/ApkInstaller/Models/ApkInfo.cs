@@ -12,6 +12,30 @@ public sealed class ApkInfo
     /// <summary>APK 文件名。</summary>
     public string Name => System.IO.Path.GetFileName(Path);
 
+    /// <summary>APK 文件字节数（文件不存在时为 0）。</summary>
+    public long SizeBytes
+    {
+        get
+        {
+            try { return new System.IO.FileInfo(Path).Length; }
+            catch { return 0; }
+        }
+    }
+
+    /// <summary>人类可读的文件大小，如 1.2 MB。</summary>
+    public string SizeText
+    {
+        get
+        {
+            var bytes = SizeBytes;
+            if (bytes <= 0) return "-";
+            if (bytes < 1024) return $"{bytes} B";
+            if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
+            if (bytes < 1024L * 1024 * 1024) return $"{bytes / 1024.0 / 1024:F1} MB";
+            return $"{bytes / 1024.0 / 1024 / 1024:F2} GB";
+        }
+    }
+
     /// <summary>包名，如 com.example.app。</summary>
     public string? PackageName { get; set; }
 
