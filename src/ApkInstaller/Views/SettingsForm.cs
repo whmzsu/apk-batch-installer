@@ -48,7 +48,9 @@ public sealed class SettingsForm : Form
             Padding = new Padding(12),
             AutoScroll = true,
         };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        // 固定标签列宽：AutoSize 列在 Dock=Fill 的 Label 上按默认尺寸测量，
+        // 长标签（adb.exe 路径:）会被裁掉；给足固定宽度，随 DPI 一起缩放。
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130F));
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         for (var i = 0; i < root.RowCount; i++)
@@ -59,13 +61,13 @@ public sealed class SettingsForm : Form
         AddRow(root, 0, "adb.exe 路径:", _adbPath,
             MakeButton("浏览...", (_, _) => BrowseFile(_adbPath, "adb.exe|adb.exe|可执行文件 (*.exe)|*.exe|所有文件|*.*")));
         AddRow(root, 1, "", MakeFlow(
-            MakeButton("恢复自动探测", (_, _) => ResetTool(_adbPath)),
+            MakeButton("恢复自动探测", (_, _) => ResetTool("adb")),
             MakeButton("检测", (_, _) => CheckTool("adb"))), null);
 
         AddRow(root, 2, "aapt.exe 路径:", _aaptPath,
             MakeButton("浏览...", (_, _) => BrowseFile(_aaptPath, "aapt.exe|aapt.exe|可执行文件 (*.exe)|*.exe|所有文件|*.*")));
         AddRow(root, 3, "", MakeFlow(
-            MakeButton("恢复自动探测", (_, _) => ResetTool(_aaptPath)),
+            MakeButton("恢复自动探测", (_, _) => ResetTool("aapt")),
             MakeButton("检测", (_, _) => CheckTool("aapt"))), null);
 
         AddRow(root, 4, "历史文件:", _historyPath,
@@ -149,8 +151,9 @@ public sealed class SettingsForm : Form
     private void UpdateResolved()
     {
         var p = Probe();
-        _resolved.Text = $"adb: {p.ResolvedAdbPath}\n" +
-                         $"aapt: {p.ResolvedAaptPath}\n" +
+        var nl = Environment.NewLine;
+        _resolved.Text = $"adb: {p.ResolvedAdbPath}{nl}" +
+                         $"aapt: {p.ResolvedAaptPath}{nl}" +
                          $"历史: {p.ResolvedHistoryFile}";
     }
 
@@ -164,12 +167,27 @@ public sealed class SettingsForm : Form
             box.Text = dlg.FileName;
     }
 
-    private static void ResetTool(TextBox box) => box.Text = "";
+    /// <summary>走自动探测逻辑（忽略输入框当前值）拿到实际路径。</summary>
+    private static string DetectTool(string kind)
+    {
+        var probe = new AppSettings();
+        return kind == "adb" ? probe.ResolvedAdbPath : probe.ResolvedAaptPath;
+    }
 
+    /// <summary>恢复自动探测：把探测到的路径直接填进输入框，用户可见可改。</summary>
+    private void ResetTool(string kind)
+    {
+        var box = kind == "adb" ? _adbPath : _aaptPath;
+        box.Text = DetectTool(kind);
+    }
+
+    /// <summary>检测：先把当前解析出的路径回填到输入框，再验证可执行文件。</summary>
     private void CheckTool(string kind)
     {
         var p = Probe();
         var path = kind == "adb" ? p.ResolvedAdbPath : p.ResolvedAaptPath;
+        var box = kind == "adb" ? _adbPath : _aaptPath;
+        if (!string.IsNullOrWhiteSpace(path)) box.Text = path;
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
             MessageBox.Show(this, $"找不到 {kind} 可执行文件，请检查路径。", "检测", MessageBoxButtons.OK, MessageBoxIcon.Warning);
