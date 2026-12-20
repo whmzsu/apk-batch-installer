@@ -53,4 +53,34 @@ public class ApkListSorterTests
         Array.Sort(items, sorter);
         Assert.Equal(new[] { "a.apk", "b.apk", "c.apk" }, Names(items));
     }
+
+    [Fact]
+    public void SortsSize_ByBytesNotFormattedText()
+    {
+        // 不同单位（B/KB/MB）混排时必须按真实字节数比较，而不是按显示文本
+        var dir = Path.Combine(Path.GetTempPath(), "apk-sort-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var big = Path.Combine(dir, "big.apk");
+            var small = Path.Combine(dir, "small.apk");
+            var mid = Path.Combine(dir, "mid.apk");
+            File.WriteAllBytes(big, new byte[3 * 1024 * 1024]);
+            File.WriteAllBytes(small, new byte[900]);
+            File.WriteAllBytes(mid, new byte[2 * 1024]);
+
+            ListViewItem Make(string p) => new(Path.GetFileName(p)) { Tag = new ApkInfo { Path = p } };
+            var items = new[] { Make(big), Make(small), Make(mid) };
+            Array.Sort(items, new ApkListSorter(4, ascending: true));
+
+            Assert.Equal(new[] { "small.apk", "mid.apk", "big.apk" }, Names(items));
+            Assert.Equal("900 B", ((ApkInfo)items[0].Tag!).SizeText);
+            Assert.Equal("2.0 KB", ((ApkInfo)items[1].Tag!).SizeText);
+            Assert.Equal("3.0 MB", ((ApkInfo)items[2].Tag!).SizeText);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
 }
