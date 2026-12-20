@@ -19,7 +19,7 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _chkNoVer = new();
     private readonly CheckBox _chkDry = new();
     private readonly CheckBox _chkLaunch = new();
-    private readonly Label _resolved = new();
+    private readonly TextBox _resolved = new();
     private readonly Button _btnOk = new();
     private readonly Button _btnCancel = new();
 
@@ -28,9 +28,9 @@ public sealed class SettingsForm : Form
         Settings = source.Clone();
 
         Text = "设置";
-        Width = 640;
-        Height = 560;
-        MinimumSize = new Size(560, 480);
+        Width = 680;
+        Height = 620;
+        MinimumSize = new Size(600, 520);
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
 
@@ -53,7 +53,7 @@ public sealed class SettingsForm : Form
         root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         for (var i = 0; i < root.RowCount; i++)
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
-        root.RowStyles[11].Height = 64F;
+        root.RowStyles[11].Height = 110F; // 当前解析可能包含长路径，需要足够高度 + 自动换行
         root.RowStyles[12].Height = 44F;
 
         AddRow(root, 0, "adb.exe 路径:", _adbPath,
@@ -85,7 +85,15 @@ public sealed class SettingsForm : Form
         AddRow(root, 9, "", _chkDry, null);
         AddRow(root, 10, "", _chkLaunch, null);
 
+        // 用只读多行 TextBox 而非 Label：Label 在 AutoSize=false 时超长文本会被裁掉，
+        // TextBox 支持自动换行，长路径能完整显示。
+        _resolved.ReadOnly = true;
+        _resolved.Multiline = true;
+        _resolved.WordWrap = true;
+        _resolved.BorderStyle = BorderStyle.Fixed3D;
+        _resolved.BackColor = SystemColors.Control;
         _resolved.ForeColor = Color.DimGray;
+        _resolved.ScrollBars = ScrollBars.Vertical;
         AddRow(root, 11, "当前解析:", _resolved, null);
 
         _btnOk.Text = "确定";
