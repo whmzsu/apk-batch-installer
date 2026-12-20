@@ -264,10 +264,18 @@ dotnet publish src/ApkInstaller/ApkInstaller.csproj -c Release -o publish
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | push 到 `master` / PR / 手动 | 编译 → 176 项单测 → `dotnet publish`，上传 CI 预发布 exe 与测试结果 |
 | [`.github/workflows/release.yml`](.github/workflows/release.yml) | push `v*` 标签，或 Actions 手动填版本号 | 编译测试 → 单文件 exe → `SHA256SUMS.txt` + 配置模板 → `gh release create --generate-notes` 创建 Release |
 
+远端统一走 SSH（本环境 HTTPS 推送会连接重置 / 超时）：
+
 ```bash
+# 首次配置；仓库当前已按此设置
+git remote set-url origin git@github.com:whmzsu/apk-batch-installer.git
+ssh -T git@github.com   # 应返回 "Hi whmzsu! You've successfully authenticated..."
+
 git push origin master
 git tag v1.5.1 && git push origin v1.5.1   # 触发线上发版
 ```
+
+若某处仍写成 HTTPS 形式，可用 `git config --global url."git@github.com:".pushInsteadOf "https://github.com/"` 让推送自动改走 SSH（只影响 push，不影响 fetch / 下载）。
 
 也可以在 Actions → Release → Run workflow 里填 `1.5.1`，工作流自动建 `v1.5.1` 标签并发版。版本号经 `-p:Version` 写进 exe 的 ProductVersion；`contents: write` 用仓库自带的 `GITHUB_TOKEN`，无需额外密钥。详见 [.github/workflows/README.md](.github/workflows/README.md)。
 
