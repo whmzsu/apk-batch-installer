@@ -38,8 +38,22 @@ public sealed class ApkListSorter : IComparer
             2 => string.Compare(a.VersionName ?? "", b.VersionName ?? "", StringComparison.OrdinalIgnoreCase),
             3 => (a.VersionCode ?? 0).CompareTo(b.VersionCode ?? 0),
             4 => a.SizeBytes.CompareTo(b.SizeBytes),
-            5 => string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase),
+            5 => ComparePath(a.Path, b.Path),
             _ => 0,
         };
+    }
+
+    /// <summary>
+    /// 按路径排序：先按所在目录排，同一目录内再按文件名排。
+    /// 直接比较整条路径会因分隔符与字符混排打乱目录分组（如 "D:\a\b\z" vs "D:\a\b2\a"）。
+    /// </summary>
+    private static int ComparePath(string? pathA, string? pathB)
+    {
+        var a = pathA ?? "";
+        var b = pathB ?? "";
+        var dirCmp = string.Compare(Path.GetDirectoryName(a) ?? "", Path.GetDirectoryName(b) ?? "",
+            StringComparison.OrdinalIgnoreCase);
+        if (dirCmp != 0) return dirCmp;
+        return string.Compare(Path.GetFileName(a), Path.GetFileName(b), StringComparison.OrdinalIgnoreCase);
     }
 }

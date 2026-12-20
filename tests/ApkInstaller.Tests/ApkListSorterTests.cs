@@ -48,10 +48,19 @@ public class ApkListSorterTests
     [Fact]
     public void SortsByFullPath_Column5()
     {
-        var items = new[] { Item("b.apk"), Item("a.apk"), Item("c.apk") };
-        var sorter = new ApkListSorter(5, ascending: true);
-        Array.Sort(items, sorter);
-        Assert.Equal(new[] { "a.apk", "b.apk", "c.apk" }, Names(items));
+        // 先按目录分组排序，同一目录内再按文件名排序
+        ListViewItem At(string path) => new(Path.GetFileName(path)) { Tag = new ApkInfo { Path = path } };
+        var items = new[]
+        {
+            At(@"D:\apks\z-dir\b.apk"),
+            At(@"D:\apks\a-dir\z.apk"),
+            At(@"D:\apks\a-dir\a.apk"),
+            At(@"D:\apks\b2\a.apk"),
+        };
+        Array.Sort(items, new ApkListSorter(5, ascending: true));
+        Assert.Equal(
+            new[] { @"D:\apks\a-dir\a.apk", @"D:\apks\a-dir\z.apk", @"D:\apks\b2\a.apk", @"D:\apks\z-dir\b.apk" },
+            items.Select(i => ((ApkInfo)i.Tag!).Path));
     }
 
     [Fact]
