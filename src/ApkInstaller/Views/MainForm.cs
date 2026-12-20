@@ -310,6 +310,92 @@ public sealed class MainForm : Form
         _apkList.Columns.Add("版本名", 70);
         _apkList.Columns.Add("versionCode", 80);
         _apkSizer = new ListViewColumnSizer(_apkList, new[] { 150, 170, 70, 80 });
+
+        // 支持把资源管理器里的 .apk 直接拖进仓库：只记录路径，不移动文件
+        _apkList.AllowDrop = true;
+        _apkList.DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true
+            ? DragDropEffects.Copy : DragDropEffects.None;
+        _apkList.DragDrop += (_, e) =>
+        {
+            if (e.Data?.GetData(DataFormats.FileDrop) is string[] drops) AddDroppedApks(drops);
+        };
+
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("移除选中的额外 APK", null, (_, _) => RemoveSelectedExtraApks());
+        menu.Items.Add("清空额外添加的 APK", null, (_, _) => ClearExtraApks());
+        _apkList.ContextMenuStrip = menu;
+    }
+
+    private void AddDroppedApks(IEnumerable<string> drops)
+    {
+        var added = 0;
+        var dirFull = Path.GetFullPath(_apkDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        foreach (var drop in drops)
+        {
+            IEnumerable<string> files;
+            if (Directory.Exists(drop))
+                files = Directory.EnumerateFiles(drop, "*.apk", SearchOption.TopDirectoryOnly);
+            else if (File.Exists(drop) && drop.EndsWith(".apk", StringComparison.OrdinalIgnoreCase))
+                files = new[] { drop };
+            else
+                continue;
+
+            foreach (var file in files)
+            {
+                var full = Path.GetFullPath(file);
+                // 已在 APK 目录扫描范围内的不重复记录
+                if (full.StartsWith(dirFull, StringComparison.OrdinalIgnoreCase)) continue;
+                if (_settings.ExtraApkPaths.Any(p => string.Equals(p, full, StringComparison.OrdinalIgnoreCase))) continue;
+                _settings.ExtraApkPaths.Add(full);
+                added++;
+            }
+        }
+
+        if (added == 0)
+        {
+            LogLine("拖拽：没有新增 APK（不是 .apk 文件，或已在仓库中）", Color.DimGray);
+            return;
+        }
+
+        try
+        {
+            _settings.Save();
+        }
+        catch (Exception ex)
+        {
+            LogLine("保存额外 APK 路径失败: " + ex.Message, Color.Red);
+            return;
+        }
+
+        ScanApks();
+        SetStatus($"已添加 {added} 个额外 APK（仅记录路径，未移动文件）");
+        LogLine($"拖拽添加 {added} 个 APK 路径（不移动文件）", Color.Green);
+    }
+
+    private void RemoveSelectedExtraApks()
+    {
+        var paths = _apkList.SelectedItems.Cast<ListViewItem>()
+            .Select(i => i.Tag as ApkInfo).Where(a => a != null).Select(a => a!.Path).ToList();
+        var removed = _settings.ExtraApkPaths
+            .RemoveAll(p => paths.Any(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase)));
+        if (removed == 0)
+        {
+            LogLine("选中的 APK 来自目录扫描，不在额外添加列表里（下次扫描仍会出现）", Color.DimGray);
+            return;
+        }
+        _settings.Save();
+        ScanApks();
+        LogLine($"已移除 {removed} 个额外 APK 路径", Color.Green);
+    }
+
+    private void ClearExtraApks()
+    {
+        if (_settings.ExtraApkPaths.Count == 0) return;
+        var count = _settings.ExtraApkPaths.Count;
+        _settings.ExtraApkPaths.Clear();
+        _settings.Save();
+        ScanApks();
+        LogLine($"已清空 {count} 个额外 APK 路径", Color.Green);
     }
 
     private void SetupTaskPanel(Panel parent)
@@ -430,7 +516,15 @@ public sealed class MainForm : Form
         try
         {
             var source = new LocalDirectoryApkSource(_apkDir);
-            var paths = source.ListApksAsync().GetAwaiter().GetResult();
+            var paths = source.ListApksAsync().GetAwaiter().GetResult().ToList();
+            // 合并拖拽进来的额外路径（文件可能已被删除，扫描时自动忽略）
+            foreach (var extra in _settings.ExtraApkPaths)
+            {
+                if (File.Exists(extra) && extra.EndsWith(".apk", StringComparison.OrdinalIgnoreCase))
+                    paths.Add(extra);
+            }
+            paths = paths.Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
             _apks = paths.Select(_parser.Parse).ToList();
             _apkList.Items.Clear();
             foreach (var apk in _apks)
@@ -441,7 +535,8 @@ public sealed class MainForm : Form
                 item.SubItems.Add(apk.VersionCode?.ToString() ?? "");
                 _apkList.Items.Add(item);
             }
-            SetStatus($"已扫描 {_apks.Count} 个 APK（{_apkDir}）");
+            var extraCount = _settings.ExtraApkPaths.Count(File.Exists);
+            SetStatus($"已扫描 {_apks.Count} 个 APK（目录 {_apkDir}，拖拽添加 {extraCount}）");
             LoadHistory();
         }
         catch (Exception ex)

@@ -14,6 +14,10 @@ public sealed class AppSettings
     public string AdbPath { get; set; } = "adb";
     public string AaptPath { get; set; } = "";
     public string ApkDirectory { get; set; } = "apks";
+
+    /// <summary>拖拽进仓库的额外 APK 路径（不移动文件，仅记录路径）。</summary>
+    public List<string> ExtraApkPaths { get; set; } = new();
+
     public string HistoryFile { get; set; } = "install-history.csv";
     public int Jobs { get; set; } = 1;
     public int WatchIntervalSeconds { get; set; } = 3;
