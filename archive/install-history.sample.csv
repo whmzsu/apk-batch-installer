@@ -1,0 +1,4 @@
+时间,结果,设备,包名,版本码,版本名,APK,详情
+"2026-12-19 23:49:34","成功","DEV001","com.secondv.dptactive","1","1.0","active.apk","Success (已自启)"
+"2026-12-19 23:49:34","失败","DEV002","com.secondv.dptactive","1","1.0","active.apk","Failure [INSTALL_FAILED_TEST]"
+"2026-12-19 23:49:37","跳过","DEV001","com.secondv.dptactive","1","1.0","active.apk","版本相同 (v1.0) 已跳过"

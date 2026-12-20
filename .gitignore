@@ -1,0 +1,43 @@
+# .NET build output
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Bb]uild/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/
+.idea/
+
+# NuGet
+*.nupkg
+.nuget/
+packages/
+
+# Test results
+[Tt]est[Rr]esult*/
+*.trx
+coverage/
+
+# Runtime data (generated at install time)
+apks/*.apk
+install-history.csv
+*.log
+
+# Publish output
+publish/
+*.exe
+*.msi
+
+# OS files
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# WorkBuddy workspace data (not part of the project)
+.workbuddy/
