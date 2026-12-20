@@ -20,6 +20,7 @@
 - 布局错乱：弃用嵌套 `SplitContainer`（`SplitterDistance` 在窗体未定尺寸时设置失效），改 `TableLayoutPanel` 三列（260/300/百分比），实测三栏无重叠无溢出
 - adb/aapt 找不到：GUI 进程不继承 Git Bash PATH 且 `~/bin/adb` 是 shell 脚本无法直接执行；`AppSettings` 增加真实 exe 自动探测（common_tools/SDK 常见位置），状态栏显示实际 adb
 - 启动卡死：构造函数同步调用 adb 触发 sync-over-async + SynchronizationContext 死锁（窗口无法创建）；`ProcessRunner`/`AdbClient` 全链路加 `ConfigureAwait(false)`，实测窗口正常显示
+- 控件重叠：顶部栏绝对定位使标签被输入框盖住、面板 `Padding+Dock=Top` 标题使标题与内容表头/“任务控制”与“选项”重叠；顶部栏改 TableLayoutPanel（AutoSize+百分比列），面板标题改独立行（标题行/内容行/按钮行分离）。实例化真实 MainForm 反射校验各控件坐标无重叠
 
 ### 设计
 - 补 `IApkSource` 抽象（安装源扩展点），架构文档新增「扩展性边界」一节

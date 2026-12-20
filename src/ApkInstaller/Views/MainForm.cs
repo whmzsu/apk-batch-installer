@@ -63,44 +63,44 @@ public sealed class MainForm : Form
 
     private void BuildUi()
     {
-        // 顶部路径栏
-        var top = new Panel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(10, 8, 10, 6) };
-        top.Controls.Add(new Label { Text = "APK 目录:", AutoSize = true, Left = 10, Top = 12 });
-        _dirBox.Left = 72; _dirBox.Top = 8; _dirBox.Width = 520; _dirBox.Height = 28;
-        top.Controls.Add(_dirBox);
-        var btnBrowse = new Button { Text = "浏览...", Left = 600, Top = 8, Width = 80, Height = 28 };
+        // 顶部路径栏：用 TableLayoutPanel 排列，避免绝对定位在缩放下文字与输入框重叠
+        var top = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 46,
+            ColumnCount = 4,
+            RowCount = 1,
+            Padding = new Padding(10, 6, 10, 6),
+        };
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        top.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        top.Controls.Add(new Label
+        {
+            Text = "APK 目录:",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left | AnchorStyles.Top,
+            Margin = new Padding(0, 8, 8, 0),
+        }, 0, 0);
+
+        _dirBox.Dock = DockStyle.Fill;
+        _dirBox.Margin = new Padding(0, 4, 8, 4);
+        top.Controls.Add(_dirBox, 1, 0);
+
+        var btnBrowse = new Button { Text = "浏览...", Width = 80, Height = 28, Margin = new Padding(0, 4, 8, 4) };
         btnBrowse.Click += (_, _) => BrowseDirectory();
-        top.Controls.Add(btnBrowse);
-        var btnRescan = new Button { Text = "重新扫描", Left = 690, Top = 8, Width = 92, Height = 28 };
+        top.Controls.Add(btnBrowse, 2, 0);
+
+        var btnRescan = new Button { Text = "重新扫描", Width = 92, Height = 28, Margin = new Padding(0, 4, 0, 4) };
         btnRescan.Click += (_, _) => ScanApks();
-        top.Controls.Add(btnRescan);
+        top.Controls.Add(btnRescan, 3, 0);
 
-        // 设备面板
-        var devicePanel = MakePanel("设备（勾选要安装的目标）");
-        SetupDeviceList();
-        devicePanel.Controls.Add(_deviceList);
-        _btnRefresh.Text = "刷新设备";
-        _btnRefresh.Dock = DockStyle.Bottom;
-        _btnRefresh.Height = 32;
-        _btnRefresh.Click += (_, _) => RefreshDevices();
-        devicePanel.Controls.Add(_btnRefresh);
-
-        // APK 仓库面板
-        var apkPanel = MakePanel("APK 仓库");
-        SetupApkList();
-        apkPanel.Controls.Add(_apkList);
-        _btnScan.Text = "扫描目录";
-        _btnScan.Dock = DockStyle.Bottom;
-        _btnScan.Height = 32;
-        _btnScan.Click += (_, _) => ScanApks();
-        apkPanel.Controls.Add(_btnScan);
-
-        // 任务控制面板
-        var taskPanel = MakePanel("任务控制");
-        SetupTaskPanel(taskPanel);
-
-        // 三栏布局：TableLayoutPanel 用固定列宽 + 百分比列，DPI 缩放下稳定，
-        // 避免 SplitContainer 的 SplitterDistance 在窗体未定尺寸时设置失效的问题。
+        // 三栏布局：TableLayoutPanel 用固定列宽 + 百分比列，DPI 缩放下稳定。
+        // 每个面板内部再用 TableLayoutPanel 分行（标题行 + 内容行 + 底部按钮行），
+        // 不再用 Padding + Dock=Top 的组合（那会让标题与内容重叠）。
         var grid = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -108,16 +108,13 @@ public sealed class MainForm : Form
             RowCount = 1,
             Padding = new Padding(10, 6, 10, 6),
         };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 260F));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 300F));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 340F));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-        devicePanel.Dock = DockStyle.Fill;
-        apkPanel.Dock = DockStyle.Fill;
-        taskPanel.Dock = DockStyle.Fill;
-        grid.Controls.Add(devicePanel, 0, 0);
-        grid.Controls.Add(apkPanel, 1, 0);
-        grid.Controls.Add(taskPanel, 2, 0);
+        grid.Controls.Add(BuildDevicePanel(), 0, 0);
+        grid.Controls.Add(BuildApkPanel(), 1, 0);
+        grid.Controls.Add(BuildTaskPanel(), 2, 0);
 
         // Dock 顺序：Fill 先加入，Top/Bottom 后加入（WinForms 按逆序停靠）
         Controls.Add(grid);
@@ -144,11 +141,78 @@ public sealed class MainForm : Form
         Controls.Add(status);
     }
 
-    private static Panel MakePanel(string title)
+    // 统一面板骨架：第 0 行标题（固定高），第 1 行内容（Fill），可选第 2 行按钮（固定高）。
+    // 用行分隔而非 Padding+Dock，从根本上杜绝标题与内容重叠。
+    private static TableLayoutPanel MakePanel(string title, bool withButton = false)
     {
-        var panel = new Panel { Padding = new Padding(0, 22, 0, 0) };
-        var header = new Label { Text = title, Dock = DockStyle.Top, Height = 22, Font = new Font(Control.DefaultFont, FontStyle.Bold) };
-        panel.Controls.Add(header);
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = withButton ? 3 : 2,
+            Margin = new Padding(0),
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 28F));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        if (withButton) grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
+        var header = new Label
+        {
+            Text = title,
+            Dock = DockStyle.Fill,
+            Font = new Font(Control.DefaultFont, FontStyle.Bold),
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = new Padding(2, 0, 2, 0),
+        };
+        grid.Controls.Add(header, 0, 0);
+        return grid;
+    }
+
+    private TableLayoutPanel BuildDevicePanel()
+    {
+        var panel = MakePanel("设备（勾选要安装的目标）", withButton: true);
+        SetupDeviceList();
+        _deviceList.Margin = new Padding(0);
+        panel.Controls.Add(_deviceList, 0, 1);
+
+        _btnRefresh.Text = "刷新设备";
+        _btnRefresh.Dock = DockStyle.Fill;
+        _btnRefresh.Margin = new Padding(0);
+        _btnRefresh.Click += (_, _) => RefreshDevices();
+        panel.Controls.Add(_btnRefresh, 0, 2);
+        return panel;
+    }
+
+    private TableLayoutPanel BuildApkPanel()
+    {
+        var panel = MakePanel("APK 仓库", withButton: true);
+        SetupApkList();
+        _apkList.Margin = new Padding(0);
+        panel.Controls.Add(_apkList, 0, 1);
+
+        _btnScan.Text = "扫描目录";
+        _btnScan.Dock = DockStyle.Fill;
+        _btnScan.Margin = new Padding(0);
+        _btnScan.Click += (_, _) => ScanApks();
+        panel.Controls.Add(_btnScan, 0, 2);
+        return panel;
+    }
+
+    private TableLayoutPanel BuildTaskPanel()
+    {
+        var panel = MakePanel("任务控制");
+        var inner = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 1,
+            Margin = new Padding(0),
+            AutoScroll = true,
+        };
+        inner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        inner.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        SetupTaskPanel(inner);
+        panel.Controls.Add(inner, 0, 1);
         return panel;
     }
 
