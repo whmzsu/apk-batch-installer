@@ -12,6 +12,7 @@
 - APK 仓库支持鼠标拖拽：从资源管理器拖入 .apk 文件或文件夹，只记录路径不移动文件；路径写入 `appsettings.json` 的 `ExtraApkPaths`，重启后保留；右键菜单可移除选中项或清空额外添加。安装按勾选 APK 的 Path 走，拖入的包与目录扫描的包行为一致
 - 「扫描子目录」勾选框：APK 仓库按钮行可切换递归扫描，影响目录扫描和拖入文件夹；状态存 `ScanSubdirectories`，设置页同步提供默认值；扫描源 `LocalDirectoryApkSource` 增加 `recursive` 参数
 - APK 列表新增「大小」列：`ApkInfo.SizeBytes/SizeText` 从文件系统读取并格式化为 B/KB/MB/GB（文件不存在显示 `-`），不依赖 aapt
+- APK 列表 5 列支持点击列头排序：升序/降序切换，表头显示 ▲/▼；versionCode 与大小按数值排序，其余按字符串忽略大小写；重新扫描后保持当前排序
 - 单元测试：统计聚合、CSV 读写、配置保存与克隆
 - 归档初版 Bash 脚本与样例历史数据
 

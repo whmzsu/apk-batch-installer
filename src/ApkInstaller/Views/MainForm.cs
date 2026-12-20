@@ -43,6 +43,9 @@ public sealed class MainForm : Form
     private string _apkDir = null!;
     private ListViewColumnSizer? _deviceSizer;
     private ListViewColumnSizer? _apkSizer;
+    private int _apkSortColumn = -1;
+    private bool _apkSortAscending = true;
+    private static readonly string[] ApkHeaders = { "APK 文件", "包名", "版本名", "versionCode", "大小" };
 
     public MainForm()
     {
@@ -353,6 +356,19 @@ public sealed class MainForm : Form
         _apkList.Columns.Add("大小", 70);
         _apkSizer = new ListViewColumnSizer(_apkList, new[] { 150, 170, 70, 80, 70 });
 
+        // 点击列头排序，升序/降序切换，表头显示 ▲/▼
+        _apkList.ColumnClick += (_, e) =>
+        {
+            if (_apkSortColumn == e.Column) _apkSortAscending = !_apkSortAscending;
+            else { _apkSortColumn = e.Column; _apkSortAscending = true; }
+            for (var i = 0; i < ApkHeaders.Length; i++)
+                _apkList.Columns[i].Text = i == _apkSortColumn
+                    ? ApkHeaders[i] + (_apkSortAscending ? " ▲" : " ▼")
+                    : ApkHeaders[i];
+            _apkList.ListViewItemSorter = new ApkListSorter(_apkSortColumn, _apkSortAscending);
+            _apkList.Sort();
+        };
+
         // 支持把资源管理器里的 .apk 直接拖进仓库：只记录路径，不移动文件
         _apkList.AllowDrop = true;
         _apkList.DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true
@@ -578,6 +594,12 @@ public sealed class MainForm : Form
                 item.SubItems.Add(apk.VersionCode?.ToString() ?? "");
                 item.SubItems.Add(apk.SizeText);
                 _apkList.Items.Add(item);
+            }
+            // 重新扫描/拖拽后保持当前排序
+            if (_apkSortColumn >= 0)
+            {
+                _apkList.ListViewItemSorter = new ApkListSorter(_apkSortColumn, _apkSortAscending);
+                _apkList.Sort();
             }
             var extraCount = _settings.ExtraApkPaths.Count(File.Exists);
             SetStatus($"已扫描 {_apks.Count} 个 APK（目录 {_apkDir}，拖拽添加 {extraCount}）");
