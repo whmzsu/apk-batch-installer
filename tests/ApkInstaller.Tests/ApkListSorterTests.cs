@@ -44,4 +44,13 @@ public class ApkListSorterTests
         Array.Sort(items, sorter);
         Assert.Equal(new[] { "2.apk", "9.apk", "10.apk" }, Names(items));
     }
+
+    [Fact]
+    public void SortsByFullPath_Column5()
+    {
+        var items = new[] { Item("b.apk"), Item("a.apk"), Item("c.apk") };
+        var sorter = new ApkListSorter(5, ascending: true);
+        Array.Sort(items, sorter);
+        Assert.Equal(new[] { "a.apk", "b.apk", "c.apk" }, Names(items));
+    }
 }

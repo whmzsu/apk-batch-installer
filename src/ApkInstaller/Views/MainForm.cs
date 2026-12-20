@@ -46,7 +46,7 @@ public sealed class MainForm : Form
     private ListViewColumnSizer? _apkSizer;
     private int _apkSortColumn = -1;
     private bool _apkSortAscending = true;
-    private static readonly string[] ApkHeaders = { "APK 文件", "包名", "版本名", "versionCode", "大小" };
+    private static readonly string[] ApkHeaders = { "APK 文件", "包名", "版本名", "versionCode", "大小", "绝对路径" };
 
     public MainForm()
     {
@@ -373,7 +373,8 @@ public sealed class MainForm : Form
         _apkList.Columns.Add("版本名", 70);
         _apkList.Columns.Add("versionCode", 80);
         _apkList.Columns.Add("大小", 70);
-        _apkSizer = new ListViewColumnSizer(_apkList, new[] { 150, 170, 70, 80, 70 });
+        _apkList.Columns.Add("绝对路径", 260);
+        _apkSizer = new ListViewColumnSizer(_apkList, new[] { 130, 150, 60, 70, 65, 260 });
 
         // 点击列头排序，升序/降序切换，表头显示 ▲/▼
         _apkList.ColumnClick += (_, e) =>
@@ -939,6 +940,7 @@ public sealed class MainForm : Form
         item.SubItems.Add(apk.VersionName ?? "");
         item.SubItems.Add(apk.VersionCode?.ToString() ?? "");
         item.SubItems.Add(apk.SizeText);
+        item.SubItems.Add(apk.Path);
         return item;
     }
 

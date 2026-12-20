@@ -38,6 +38,7 @@ public sealed class ApkListSorter : IComparer
             2 => string.Compare(a.VersionName ?? "", b.VersionName ?? "", StringComparison.OrdinalIgnoreCase),
             3 => (a.VersionCode ?? 0).CompareTo(b.VersionCode ?? 0),
             4 => a.SizeBytes.CompareTo(b.SizeBytes),
+            5 => string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase),
             _ => 0,
         };
     }
