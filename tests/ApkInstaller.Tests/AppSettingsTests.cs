@@ -22,6 +22,7 @@ public class AppSettingsTests : IDisposable
             ApkDirectories = new List<string> { @"D:\devices\apks-current", @"D:\devices\apks-archive" },
             ScanSubdirectories = true,
             ExtraApkPaths = new List<string> { @"D:\extra\a.apk" },
+            IgnoredDeviceSerials = new List<string> { "SER-1" },
             RepositoryFile = "my-apk-repository.json",
             Jobs = 4,
             ForceReinstall = true,
@@ -39,6 +40,7 @@ public class AppSettingsTests : IDisposable
         clone.ForceReinstall = false;
         clone.ExtraApkPaths.Add(@"D:\extra\b.apk");
         clone.ApkDirectories.Add(@"D:\devices\apks-extra");
+        clone.IgnoredDeviceSerials.Add("SER-2");
 
         Assert.Equal(4, original.Jobs);
         Assert.True(original.ForceReinstall);
@@ -52,6 +54,17 @@ public class AppSettingsTests : IDisposable
         Assert.True(clone.ScanSubdirectories);
         Assert.Single(original.ExtraApkPaths);
         Assert.Equal(2, clone.ExtraApkPaths.Count);
+        // 设备隐藏名单同样不能因设置页编辑被串改
+        Assert.Equal(new[] { "SER-1" }, original.IgnoredDeviceSerials);
+        Assert.Equal(2, clone.IgnoredDeviceSerials.Count);
+    }
+
+    [Fact]
+    public void Normalize_CleansIgnoredDeviceSerials()
+    {
+        var s = new AppSettings { IgnoredDeviceSerials = new List<string> { " ABC ", "", "   ", "ABC", "DEF" } };
+        s.Normalize();
+        Assert.Equal(new[] { "ABC", "DEF" }, s.IgnoredDeviceSerials);
     }
 
     [Fact]

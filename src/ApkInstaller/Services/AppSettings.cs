@@ -28,6 +28,9 @@ public sealed class AppSettings
     /// <summary>旧版拖拽额外 APK 路径；首次加载时会自动迁移进仓库文件（RepositoryFile）。</summary>
     public List<string> ExtraApkPaths { get; set; } = new();
 
+    /// <summary>从设备列表删除（隐藏）的设备序列号；刷新设备后仍不显示，可右键「恢复已隐藏设备」恢复。</summary>
+    public List<string> IgnoredDeviceSerials { get; set; } = new();
+
     /// <summary>APK 仓库（条目清单 + 元数据缓存）文件。</summary>
     public string RepositoryFile { get; set; } = "apk-repository.json";
 
@@ -90,6 +93,11 @@ public sealed class AppSettings
         ApkDirectories = cleaned;
         ApkDirectory = null;
         ExtraApkPaths ??= new List<string>();
+        IgnoredDeviceSerials = (IgnoredDeviceSerials ?? new List<string>())
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
     }
 
     /// <summary>

@@ -360,6 +360,173 @@ public sealed class MainForm : Form
         _deviceList.Columns.Add("型号", 90);
         _deviceList.Columns.Add("Android", 60);
         _deviceSizer = new ListViewColumnSizer(_deviceList, new[] { 170, 70, 90, 60 });
+
+        // 右键先选中光标下的行，与 APK 列表行为一致
+        _deviceList.MouseDown += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Right) return;
+            var hit = _deviceList.GetItemAt(e.X, e.Y);
+            if (hit == null)
+            {
+                _deviceList.SelectedItems.Clear();
+                return;
+            }
+            if (hit.Selected) return;
+            _deviceList.SelectedItems.Clear();
+            hit.Selected = true;
+            hit.Focused = true;
+        };
+
+        var menu = new ContextMenuStrip();
+        ToolStripMenuItem AddMenuItem(string text, Action onClick, string scope)
+        {
+            var item = new ToolStripMenuItem(text, null, (_, _) => onClick());
+            item.Tag = scope;
+            return item;
+        }
+        menu.Items.Add(AddMenuItem("全选（在线设备）", () => SetAllDeviceChecks(true), "check-all"));
+        menu.Items.Add(AddMenuItem("全不选", () => SetAllDeviceChecks(false), "check-all"));
+        menu.Items.Add(AddMenuItem("反选", InvertDeviceChecks, "check-all"));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(AddMenuItem("删除高亮设备（仅隐藏，不卸载）", IgnoreSelectedDevices, "selected"));
+        menu.Items.Add(AddMenuItem("删除勾选设备（仅隐藏，不卸载）", IgnoreCheckedDevices, "checked"));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(AddMenuItem("恢复已隐藏设备", RestoreHiddenDevices, "restore"));
+        menu.Opening += (_, _) =>
+        {
+            var hasItems = _deviceList.Items.Count > 0;
+            var hasChecked = _deviceList.CheckedItems.Count > 0;
+            var hasSelected = _deviceList.SelectedItems.Count > 0;
+            var hasHidden = _settings.IgnoredDeviceSerials.Count > 0;
+            foreach (ToolStripItem item in menu.Items)
+            {
+                if (item is ToolStripSeparator) continue;
+                item.Enabled = (item.Tag as string) switch
+                {
+                    "check-all" => hasItems,
+                    "checked" => hasChecked,
+                    "selected" => hasSelected,
+                    "restore" => hasHidden,
+                    _ => false,
+                };
+            }
+            if (menu.Items[^1] is ToolStripMenuItem restore)
+                restore.Text = hasHidden ? $"恢复已隐藏设备（{_settings.IgnoredDeviceSerials.Count}）" : "恢复已隐藏设备";
+        };
+        _deviceList.ContextMenuStrip = menu;
+    }
+
+    /// <summary>全选 / 全不选：仅在线设备可勾选（离线设备勾选也装不了）。</summary>
+    private void SetAllDeviceChecks(bool isChecked)
+    {
+        if (_deviceList.Items.Count == 0) return;
+        _deviceList.BeginUpdate();
+        try
+        {
+            foreach (ListViewItem item in _deviceList.Items)
+            {
+                if (item.Tag is DeviceInfo { IsOnline: true })
+                    item.Checked = isChecked;
+            }
+        }
+        finally
+        {
+            _deviceList.EndUpdate();
+        }
+        SetStatus(isChecked
+            ? $"已全选在线设备（当前勾选 {_deviceList.CheckedItems.Count} 台）"
+            : $"已取消全部设备勾选（共 {_deviceList.Items.Count} 台）");
+    }
+
+    /// <summary>反选：在线设备逐项取反。</summary>
+    private void InvertDeviceChecks()
+    {
+        if (_deviceList.Items.Count == 0) return;
+        _deviceList.BeginUpdate();
+        try
+        {
+            foreach (ListViewItem item in _deviceList.Items)
+            {
+                if (item.Tag is DeviceInfo { IsOnline: true })
+                    item.Checked = !item.Checked;
+            }
+        }
+        finally
+        {
+            _deviceList.EndUpdate();
+        }
+        SetStatus($"已反选：当前勾选 {_deviceList.CheckedItems.Count} / {_deviceList.Items.Count} 台设备");
+    }
+
+    private void IgnoreSelectedDevices() => IgnoreDevices(DeviceRowInfos(_deviceList.SelectedItems), "高亮");
+    private void IgnoreCheckedDevices() => IgnoreDevices(DeviceRowInfos(_deviceList.CheckedItems), "勾选");
+
+    private static List<DeviceInfo> DeviceRowInfos(System.Collections.IEnumerable items) =>
+        items.Cast<ListViewItem>()
+            .Select(i => i.Tag as DeviceInfo)
+            .Where(d => d != null)
+            .Select(d => d!)
+            .ToList();
+
+    /// <summary>
+    /// 删除设备 = 把序列号加入隐藏名单并从列表移除（不影响设备本身，也不卸载 App）；
+    /// 刷新设备后仍不显示，可通过右键「恢复已隐藏设备」恢复。
+    /// </summary>
+    private void IgnoreDevices(List<DeviceInfo> targets, string scope)
+    {
+        if (targets.Count == 0)
+        {
+            LogLine($"请先{(scope == "勾选" ? "勾选" : "高亮选中")}要删除的设备", Color.DimGray);
+            return;
+        }
+        var serials = targets.Select(d => d.Serial).Distinct(StringComparer.Ordinal).ToList();
+        if (serials.Count > 1)
+        {
+            var preview = string.Join(Environment.NewLine, serials.Take(10));
+            if (serials.Count > 10) preview += $"{Environment.NewLine}... 等共 {serials.Count} 台";
+            var confirm = MessageBox.Show(this,
+                $"将从设备列表隐藏以下 {serials.Count} 台设备（仅本机不再显示，不影响设备本身，也不会卸载 App）：" +
+                $"{Environment.NewLine}{Environment.NewLine}{preview}{Environment.NewLine}{Environment.NewLine}确定继续？",
+                "删除设备确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+            if (confirm != DialogResult.Yes) return;
+        }
+
+        var added = 0;
+        foreach (var serial in serials)
+        {
+            if (_settings.IgnoredDeviceSerials.Contains(serial, StringComparer.Ordinal)) continue;
+            _settings.IgnoredDeviceSerials.Add(serial);
+            added++;
+        }
+        if (added > 0) SaveSettingsQuietly();
+
+        var set = new HashSet<string>(serials, StringComparer.Ordinal);
+        _deviceList.BeginUpdate();
+        try
+        {
+            for (var i = _deviceList.Items.Count - 1; i >= 0; i--)
+            {
+                if (_deviceList.Items[i].Tag is DeviceInfo d && set.Contains(d.Serial))
+                    _deviceList.Items.RemoveAt(i);
+            }
+        }
+        finally
+        {
+            _deviceList.EndUpdate();
+        }
+        SetStatus($"已隐藏 {serials.Count} 台设备（不卸载、不断开；右键可恢复已隐藏设备）");
+        LogLine($"已从设备列表删除（隐藏）{serials.Count} 台设备：{string.Join(", ", serials)}", Color.Green);
+    }
+
+    private void RestoreHiddenDevices()
+    {
+        var count = _settings.IgnoredDeviceSerials.Count;
+        if (count == 0) return;
+        _settings.IgnoredDeviceSerials.Clear();
+        SaveSettingsQuietly();
+        LogLine($"已恢复 {count} 台被隐藏的设备", Color.Green);
+        SetStatus($"已恢复 {count} 台已隐藏设备");
+        RefreshDevices();
     }
 
     private void SetupApkList()
@@ -778,8 +945,12 @@ public sealed class MainForm : Form
         try
         {
             var devices = _adb.ListDevicesAsync().GetAwaiter().GetResult();
+            // 已删除（隐藏）的设备刷新后仍不显示，可在右键菜单恢复
+            var ignored = new HashSet<string>(_settings.IgnoredDeviceSerials, StringComparer.Ordinal);
+            var visible = devices.Where(d => !ignored.Contains(d.Serial)).ToList();
+            var hiddenCount = devices.Count - visible.Count;
             _deviceList.Items.Clear();
-            foreach (var d in devices)
+            foreach (var d in visible)
             {
                 var item = new ListViewItem(d.Serial) { Tag = d, Checked = d.IsOnline };
                 item.SubItems.Add(d.State);
@@ -787,7 +958,8 @@ public sealed class MainForm : Form
                 item.SubItems.Add(d.AndroidVersion ?? "");
                 _deviceList.Items.Add(item);
             }
-            SetStatus($"设备刷新完成：{devices.Count(d => d.IsOnline)} 台在线 / {devices.Count} 台已连接");
+            SetStatus($"设备刷新完成：{visible.Count(d => d.IsOnline)} 台在线 / {visible.Count} 台已连接" +
+                      (hiddenCount > 0 ? $"（已隐藏 {hiddenCount} 台）" : ""));
         }
         catch (Exception ex)
         {
