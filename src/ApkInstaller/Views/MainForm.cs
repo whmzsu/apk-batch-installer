@@ -90,23 +90,38 @@ public sealed class MainForm : Form
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         top.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
+        // 同一行内所有控件统一 Dock=Fill + 相同左右 Margin，高度由 TableLayoutPanel 分配，
+        // 不再用绝对 Height/Top，避免 DPI 缩放下输入框与按钮高低不齐。
         top.Controls.Add(new Label
         {
             Text = "APK 目录:",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left | AnchorStyles.Top,
-            Margin = new Padding(0, 8, 8, 0),
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoSize = false,
+            Margin = new Padding(0, 0, 8, 0),
         }, 0, 0);
 
         _dirBox.Dock = DockStyle.Fill;
-        _dirBox.Margin = new Padding(0, 4, 8, 4);
+        _dirBox.Margin = new Padding(0, 0, 8, 0);
         top.Controls.Add(_dirBox, 1, 0);
 
-        var btnBrowse = new Button { Text = "浏览...", Width = 80, Height = 28, Margin = new Padding(0, 4, 8, 4) };
+        var btnBrowse = new Button
+        {
+            Text = "浏览...",
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            Margin = new Padding(0, 0, 8, 0),
+        };
         btnBrowse.Click += (_, _) => BrowseDirectory();
         top.Controls.Add(btnBrowse, 2, 0);
 
-        var btnRescan = new Button { Text = "重新扫描", Width = 92, Height = 28, Margin = new Padding(0, 4, 0, 4) };
+        var btnRescan = new Button
+        {
+            Text = "重新扫描",
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            Margin = new Padding(0),
+        };
         btnRescan.Click += (_, _) => ScanApks();
         top.Controls.Add(btnRescan, 3, 0);
 
