@@ -105,6 +105,35 @@ public class AppSettingsTests : IDisposable
     }
 
     [Fact]
+    public void TrayAndPaneSettings_HaveSafeDefaults_AndAreClamped()
+    {
+        var s = new AppSettings();
+        Assert.True(s.TrayEnabled);
+        Assert.True(s.MinimizeToTray);
+        Assert.True(s.CloseToTray);
+        Assert.True(s.TrayBalloonEnabled);
+        Assert.False(s.RunAtStartup);
+        Assert.Equal(210, s.BottomPaneHeight);
+        Assert.False(s.BottomPaneCollapsed);
+
+        s.RunAtStartup = true;
+        s.BottomPaneHeight = 420;
+        s.BottomPaneCollapsed = true;
+        s.Save(_tempFile);
+        var loaded = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_tempFile))!;
+        Assert.True(loaded.RunAtStartup);
+        Assert.Equal(420, loaded.BottomPaneHeight);
+        Assert.True(loaded.BottomPaneCollapsed);
+
+        var bad = new AppSettings { BottomPaneHeight = 0 };
+        bad.Normalize();
+        Assert.Equal(210, bad.BottomPaneHeight);
+        bad.BottomPaneHeight = 9999;
+        bad.Normalize();
+        Assert.Equal(600, bad.BottomPaneHeight);
+    }
+
+    [Fact]
     public void AutoUpdateSettings_ArePersisted_AndClampedByNormalize()
     {
         var original = new AppSettings

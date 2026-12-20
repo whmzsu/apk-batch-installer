@@ -26,6 +26,12 @@ public sealed class AutoUpdateService : IDisposable
     private readonly Dictionary<string, string> _lastStates = new(StringComparer.Ordinal);
     private DateTime? _lastScheduleRun;
 
+    // 运行态快照（P2）：后台线程写、UI 线程读，统一走 _statusLock
+    private readonly object _statusLock = new();
+    private DateTime? _lastRunAt;
+    private AutoUpdateRunResult? _lastResult;
+    private bool _pushing;
+
     private CancellationTokenSource? _cts;
     private Task? _loop;
 
@@ -63,7 +69,51 @@ public sealed class AutoUpdateService : IDisposable
     /// <summary>一轮自动更新推送完成。</summary>
     public event Action<AutoUpdateRunResult>? RunCompleted;
 
+    /// <summary>运行态变化（开始/完成一轮、定时点更新），供界面与托盘刷新状态展示。</summary>
+    public event Action? StatusChanged;
+
     public bool IsRunning => _loop is { IsCompleted: false };
+
+    /// <summary>按当前配置返回运行态快照（可能在 UI 线程调用）。</summary>
+    public AutoUpdateStatus GetStatus(AppSettings settings)
+    {
+        lock (_statusLock)
+        {
+            DateTime? next = null;
+            if (settings.AutoScheduleEnabled && _lastScheduleRun.HasValue)
+                next = _lastScheduleRun.Value +
+                       TimeSpan.FromMinutes(Math.Max(1, settings.AutoScheduleMinutes));
+            return new AutoUpdateStatus(
+                settings.AutoWatchEnabled, settings.AutoScheduleEnabled,
+                _lastRunAt, _lastResult, next, _pushing);
+        }
+    }
+
+    /// <summary>手动/托盘触发一次立即检查（复用同一套推送逻辑），任务忙时返回 null 不排队。</summary>
+    public async Task<AutoUpdateRunResult?> RunNowAsync(CancellationToken ct = default)
+    {
+        if (_isManualBusy() || (_isNetworkBusy?.Invoke() ?? false)) return null;
+        if (!await _gate.WaitAsync(0, ct).ConfigureAwait(false)) return null;
+        try
+        {
+            var ctx = _contextProvider();
+            var devices = await ctx.Adb.ListDevicesAsync(ct).ConfigureAwait(false);
+            var ignored = new HashSet<string>(ctx.IgnoredSerials, StringComparer.Ordinal);
+            var online = devices.Where(d => d.IsOnline && !ignored.Contains(d.Serial)).ToList();
+            if (online.Count == 0)
+            {
+                EmitLog(AutoUpdateLogLevel.Info, "立即检查：当前没有在线设备");
+                return null;
+            }
+            return await RunTargetsAsync(ctx, online, "立即检查更新", ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private void EmitStatusChanged() => StatusChanged?.Invoke();
 
     /// <summary>启动后台轮询循环（重复调用无副作用）。是否真正执行由每轮上下文里的开关决定。</summary>
     public void Start()
@@ -216,6 +266,7 @@ public sealed class AutoUpdateService : IDisposable
             if (scheduleDue)
             {
                 _lastScheduleRun = now;
+                EmitStatusChanged();
                 foreach (var device in online)
                 {
                     if (targets.All(t => !string.Equals(t.Serial, device.Serial, StringComparison.Ordinal)))
@@ -249,12 +300,14 @@ public sealed class AutoUpdateService : IDisposable
     {
         // 整个推送期间登记「任务忙」，网络设备后台重连与界面破坏性操作据此让路
         using var busyScope = _coordinator?.Enter();
+        using var pushScope = new PushScope(this);
 
         var apks = ctx.Apks;
         if (apks.Count == 0)
         {
             EmitLog(AutoUpdateLogLevel.Warn, $"{reason}：APK 仓库里没有可自动更新的 APK（需解析出包名和 versionCode）");
             var empty = new AutoUpdateRunResult(0, 0, 0, targets.Count, 0, false, reason);
+            MarkCompleted(empty);
             RunCompleted?.Invoke(empty);
             return empty;
         }
@@ -318,10 +371,21 @@ public sealed class AutoUpdateService : IDisposable
         }
 
         var result = new AutoUpdateRunResult(ok, skip, fail, targets.Count, apks.Count, stoppedAtCanary, reason);
+        MarkCompleted(result);
         EmitLog(fail > 0 ? AutoUpdateLogLevel.Warn : AutoUpdateLogLevel.Ok,
             $"自动更新完成：成功 {ok} / 跳过 {skip} / 失败 {fail}" + (stoppedAtCanary ? "（灰度拦截，已停止全量）" : ""));
         RunCompleted?.Invoke(result);
         return result;
+    }
+
+    private void MarkCompleted(AutoUpdateRunResult result)
+    {
+        lock (_statusLock)
+        {
+            _lastRunAt = _clock();
+            _lastResult = result;
+        }
+        EmitStatusChanged();
     }
 
     private void EmitStateChanges(IReadOnlyList<DeviceInfo> visible)
@@ -345,6 +409,23 @@ public sealed class AutoUpdateService : IDisposable
         if (span.TotalSeconds < 60) return $"{span.TotalSeconds:0.#} 秒";
         if (span.TotalMinutes < 60) return $"{span.TotalMinutes:0.#} 分钟";
         return $"{span.TotalHours:0.#} 小时";
+    }
+
+    /// <summary>用 using 作用域保证异常时「正在推送」标志也会复位。</summary>
+    private sealed class PushScope : IDisposable
+    {
+        private readonly AutoUpdateService _owner;
+        public PushScope(AutoUpdateService owner)
+        {
+            _owner = owner;
+            lock (owner._statusLock) { owner._pushing = true; }
+            owner.EmitStatusChanged();
+        }
+        public void Dispose()
+        {
+            lock (_owner._statusLock) { _owner._pushing = false; }
+            _owner.EmitStatusChanged();
+        }
     }
 
     private sealed class CallbackProgress<T> : IProgress<T>

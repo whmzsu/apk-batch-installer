@@ -33,6 +33,10 @@ M1.1 / 1.2 在此骨架上增加的服务（均不反向依赖 UI）：
 - `RepositoryWatcher`：`FileSystemWatcher` 监听已配置 APK 目录，防抖后回调 UI 做增量同步
 - `InstallFailureDiagnoser`：把 adb 输出中的错误码 / 连接问题翻译成「原因 + 建议」，包在 `InstallService` 的失败结果里
 - `DeviceLabelStore`（1.5.0）：`device-labels.json` 读写设备别名 / 分组 / 标签，按 serial → 硬件序列号解析并迁移主键；`Changed` 事件让 UI 只重绘标注列。型号 / Android 版本由 `MainForm.EnrichDevicePropsAsync` 后台限流读 `getprop` 增量补齐，`DeviceLabelForm` 负责编辑
+- `AutoUpdateStatus`（1.6.0）：不可变运行态快照（模式 / 上次完成 / 本轮结果 / 下次预计 / 是否推送中），由 `AutoUpdateService.GetStatus()` 产出，状态栏与托盘菜单共用同一份数据源，格式化逻辑是纯函数
+- `StartupManager`（1.6.0）：开机自启命令构造 / 解析（纯函数）+ `HKCU\...\Run` 读写，`--tray` 参数让程序静默驻留托盘；不写 HKLM、不需要管理员
+- `HistoryRowFilter`（1.6.0）：历史页关键字过滤的纯函数（跨列匹配、不改变原数据）
+- 托盘 / 菜单（1.6.0，UI 层）：`MainForm` 内 `NotifyIcon` + 右键菜单、`MenuStrip` + `ProcessCmdKey` 按焦点列表派发快捷键；`Program` 挂 `ThreadException` / `UnhandledException` / `UnobservedTaskException` 写 `error.log` 并回主界面日志
 
 ## 三条核心决策
 

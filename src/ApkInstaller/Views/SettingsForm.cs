@@ -37,6 +37,11 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _chkScanEnabled = new();
     private readonly NumericUpDown _netScanTimeout = new();
     private readonly NumericUpDown _netScanConcurrency = new();
+    private readonly CheckBox _chkTrayEnabled = new();
+    private readonly CheckBox _chkMinimizeToTray = new();
+    private readonly CheckBox _chkCloseToTray = new();
+    private readonly CheckBox _chkTrayBalloon = new();
+    private readonly CheckBox _chkRunAtStartup = new();
     private readonly TextBox _resolved = new();
     private readonly Button _btnOk = new();
     private readonly Button _btnCancel = new();
@@ -77,19 +82,22 @@ public sealed class SettingsForm : Form
         var root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 3,
-            RowCount = 31,
+            ColumnCount = 2,
+            RowCount = 36,
             Padding = new Padding(12),
             AutoScroll = true,
         };
-        // 固定标签列宽：AutoSize 列在 Dock=Fill 的 Label 上按默认尺寸测量，
-        // 长标签（adb.exe 路径:）会被裁掉；给足固定宽度，随 DPI 一起缩放。
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 130F));
+        // 2 列布局：固定标签列 + 占满剩余的内容列。
+        // 以前是 3 列（标签/输入/按钮·说明），第 3 列的 AutoSize 说明标签会把列撑到 354px，
+        // 把输入列挤成 144px，导致复选框文字全部被裁；现在按钮与输入放同一嵌套行，
+        // 复选框跨两列，用满面板宽度。
+        // 标签列按最长标签（「mDNS 轮询(秒):」需 141px + 右边距）留 160px，
+        // 避免 "aapt.exe 路径:" / "插入后等待(秒):" 被裁掉半个字。
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 160F));
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         for (var i = 0; i < root.RowCount; i++)
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
-        root.RowStyles[30].Height = 110F; // 当前解析可能包含长路径，需要足够高度 + 自动换行
+        root.RowStyles[35].Height = 110F; // 当前解析可能包含长路径，需要足够高度 + 自动换行
 
         AddRow(root, 0, "adb.exe 路径:", _adbPath,
             MakeButton("浏览...", (_, _) => BrowseFile(_adbPath, "adb.exe|adb.exe|可执行文件 (*.exe)|*.exe|所有文件|*.*")));
@@ -127,7 +135,7 @@ public sealed class SettingsForm : Form
         // ---- 自动更新（M1.1）----
         var autoHeader = new Label
         {
-            Text = "自动更新（M1.1）",
+            Text = "自动更新",
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleLeft,
             Font = new Font(Control.DefaultFont, FontStyle.Bold),
@@ -135,7 +143,7 @@ public sealed class SettingsForm : Form
         };
         AddRow(root, 13, "", autoHeader, null);
 
-        _chkWatch.Text = "监听模式：插入设备后自动检查并更新（同版本跳过，不自动降级/回滚）";
+        _chkWatch.Text = "监听模式：插入设备后自动检查并更新（同版本跳过）";
         _chkWatch.Dock = DockStyle.Fill;
         AddRow(root, 14, "", _chkWatch, null);
 
@@ -220,12 +228,38 @@ public sealed class SettingsForm : Form
 
         AddRow(root, 29, "", new Label
         {
-            Text = "扫描需显式点「开始扫描」才执行，不会后台自动发起；仅建议在可信局域网使用。",
+            Text = "扫描需显式点「开始扫描」才执行；仅建议在可信局域网使用。",
             AutoSize = false,
             Dock = DockStyle.Fill,
             ForeColor = Color.DimGray,
             TextAlign = ContentAlignment.MiddleLeft,
         }, null);
+
+        // ---- 系统托盘 / 开机自启（M4）----
+        var trayHeader = new Label
+        {
+            Text = "系统托盘 / 开机自启",
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font(Control.DefaultFont, FontStyle.Bold),
+            AutoSize = false,
+        };
+        AddRow(root, 30, "", trayHeader, null);
+
+        _chkTrayEnabled.Text = "启用托盘常驻（后台自动更新不因关窗中断）";
+        AddRow(root, 31, "", _chkTrayEnabled, null);
+
+        _chkMinimizeToTray.Text = "最小化到托盘";
+        _chkMinimizeToTray.AutoSize = true;
+        _chkCloseToTray.Text = "关闭按钮收进托盘";
+        _chkCloseToTray.AutoSize = true;
+        AddRow(root, 32, "", MakeFlow(_chkMinimizeToTray, _chkCloseToTray), null);
+
+        _chkTrayBalloon.Text = "托盘气泡通知（自动更新失败 / 灰度拦截时提示）";
+        AddRow(root, 33, "", _chkTrayBalloon, null);
+
+        _chkRunAtStartup.Text = "开机自启（登录时静默启动到托盘，写 HKCU Run，无需管理员）";
+        AddRow(root, 34, "", _chkRunAtStartup, null);
 
         // 用只读多行 TextBox 而非 Label：Label 在 AutoSize=false 时超长文本会被裁掉，
         // TextBox 支持自动换行，长路径能完整显示。
@@ -236,7 +270,7 @@ public sealed class SettingsForm : Form
         _resolved.BackColor = SystemColors.Control;
         _resolved.ForeColor = Color.DimGray;
         _resolved.ScrollBars = ScrollBars.Vertical;
-        AddRow(root, 30, "当前解析:", _resolved, null);
+        AddRow(root, 35, "当前解析:", _resolved, null);
 
         _btnOk.Text = "确定";
         _btnOk.Width = 88;
@@ -301,6 +335,11 @@ public sealed class SettingsForm : Form
         _chkScanEnabled.Checked = Settings.NetworkScanEnabled;
         _netScanTimeout.Value = Math.Max(_netScanTimeout.Minimum, Math.Min(_netScanTimeout.Maximum, Settings.NetworkScanTimeoutMs));
         _netScanConcurrency.Value = Math.Max(_netScanConcurrency.Minimum, Math.Min(_netScanConcurrency.Maximum, Settings.NetworkScanConcurrency));
+        _chkTrayEnabled.Checked = Settings.TrayEnabled;
+        _chkMinimizeToTray.Checked = Settings.MinimizeToTray;
+        _chkCloseToTray.Checked = Settings.CloseToTray;
+        _chkTrayBalloon.Checked = Settings.TrayBalloonEnabled;
+        _chkRunAtStartup.Checked = Settings.RunAtStartup;
         UpdateResolved();
     }
 
@@ -447,6 +486,11 @@ public sealed class SettingsForm : Form
         Settings.NetworkScanEnabled = _chkScanEnabled.Checked;
         Settings.NetworkScanTimeoutMs = (int)_netScanTimeout.Value;
         Settings.NetworkScanConcurrency = (int)_netScanConcurrency.Value;
+        Settings.TrayEnabled = _chkTrayEnabled.Checked;
+        Settings.MinimizeToTray = _chkMinimizeToTray.Checked;
+        Settings.CloseToTray = _chkCloseToTray.Checked;
+        Settings.TrayBalloonEnabled = _chkTrayBalloon.Checked;
+        Settings.RunAtStartup = _chkRunAtStartup.Checked;
 
         DialogResult = DialogResult.OK;
         Close();
@@ -454,7 +498,8 @@ public sealed class SettingsForm : Form
 
     private static void AddRow(TableLayoutPanel root, int row, string label, Control input, Control? action)
     {
-        if (!string.IsNullOrEmpty(label))
+        var hasLabel = !string.IsNullOrEmpty(label);
+        if (hasLabel)
         {
             root.Controls.Add(new Label
             {
@@ -466,16 +511,84 @@ public sealed class SettingsForm : Form
             }, 0, row);
         }
 
-        input.Dock = DockStyle.Fill;
-        input.Margin = new Padding(0, 0, 8, 0);
-        root.Controls.Add(input, 1, row);
-
-        if (action != null)
+        // 无标签的「最小化到托盘 / 关闭收进托盘」同属勾选项：与其它复选框左对齐跨两列
+        if (!hasLabel && action == null && input is FlowLayoutPanel inlineChecks &&
+            inlineChecks.Controls.Count > 0 && inlineChecks.Controls[0] is CheckBox)
         {
-            action.Dock = DockStyle.Fill;
-            action.Margin = new Padding(0);
-            root.Controls.Add(action, 2, row);
+            inlineChecks.AutoSize = true;
+            inlineChecks.Dock = DockStyle.None;
+            inlineChecks.Anchor = AnchorStyles.Left;
+            inlineChecks.Margin = new Padding(0);
+            root.Controls.Add(inlineChecks, 0, row);
+            root.SetColumnSpan(inlineChecks, 2);
+            return;
         }
+
+        // 无标签的按钮组（如 adb 的「恢复自动探测 / 检测」）对齐输入列
+        if (!hasLabel && action == null && input is FlowLayoutPanel)
+        {
+            input.Dock = DockStyle.Fill;
+            input.Margin = new Padding(0, 0, 8, 0);
+            root.Controls.Add(input, 1, row);
+            return;
+        }
+
+        // 复选框/分组标题/整行说明：不拉伸，按文字实际宽度显示并横向铺满（无标签时跨两列）
+        if (input is CheckBox || (!hasLabel && action == null))
+        {
+            if (input is CheckBox cb)
+            {
+                cb.AutoSize = true;
+                cb.Dock = DockStyle.None;
+                cb.Anchor = AnchorStyles.Left;
+                cb.Margin = new Padding(0);
+            }
+            else
+            {
+                input.Dock = DockStyle.Fill;
+                input.Margin = new Padding(0, 0, 8, 0);
+            }
+            root.Controls.Add(input, hasLabel ? 1 : 0, row);
+            if (!hasLabel) root.SetColumnSpan(input, 2);
+            return;
+        }
+
+        if (action == null)
+        {
+            input.Dock = DockStyle.Fill;
+            input.Margin = new Padding(0, 0, 8, 0);
+            root.Controls.Add(input, 1, row);
+            return;
+        }
+
+        // 输入 + 按钮 / 说明同行：嵌套 2 列，输入占满剩余宽度，动作列按内容自适应
+        var line = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0),
+        };
+        line.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        line.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        line.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        input.Dock = DockStyle.Fill;
+        input.Margin = input is TextBox or NumericUpDown
+            ? new Padding(0, 3, 8, 3)
+            : new Padding(0, 0, 8, 0);
+        line.Controls.Add(input, 0, 0);
+
+        action.Dock = DockStyle.Fill;
+        action.Margin = new Padding(0);
+        if (action is FlowLayoutPanel)
+        {
+            // 让嵌套的 AutoSize 列按按钮实际总宽测量，避免被默认宽度裁掉
+            action.AutoSize = true;
+        }
+        line.Controls.Add(action, 1, 0);
+
+        root.Controls.Add(line, 1, row);
     }
 
     private static Button MakeButton(string text, EventHandler handler)

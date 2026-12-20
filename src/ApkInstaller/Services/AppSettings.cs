@@ -103,6 +103,29 @@ public sealed class AppSettings
     [JsonIgnore]
     public string ResolvedNetworkAdbFile => Path.Combine(AppContext.BaseDirectory, "network-adb.json");
 
+    // ---- 系统托盘 / 界面布局（M4 + P2）----
+
+    /// <summary>启用托盘常驻：关闭/最小化收进托盘，后台自动更新继续运行。</summary>
+    public bool TrayEnabled { get; set; } = true;
+
+    /// <summary>最小化时收进托盘（不显示任务栏按钮）。</summary>
+    public bool MinimizeToTray { get; set; } = true;
+
+    /// <summary>点关闭按钮时收进托盘而不是退出（托盘菜单「退出」才是真正退出）。</summary>
+    public bool CloseToTray { get; set; } = true;
+
+    /// <summary>托盘气泡通知：自动更新完成、异常时提示。</summary>
+    public bool TrayBalloonEnabled { get; set; } = true;
+
+    /// <summary>随 Windows 登录自启（HKCU Run，带 --tray 参数静默启动）。</summary>
+    public bool RunAtStartup { get; set; }
+
+    /// <summary>底部「日志/统计/历史/版本看板」面板高度，拖拽分隔条后持久化。</summary>
+    public int BottomPaneHeight { get; set; } = 210;
+
+    /// <summary>底部面板是否折叠（折叠后主区占满窗体高度）。</summary>
+    public bool BottomPaneCollapsed { get; set; }
+
     /// <summary>相对路径统一基于 exe 所在目录解析。</summary>
     public string ResolvePath(string path)
     {
@@ -181,6 +204,8 @@ public sealed class AppSettings
         if (NetworkScanTimeoutMs > 5000) NetworkScanTimeoutMs = 5000;
         if (NetworkScanConcurrency < 1) NetworkScanConcurrency = 64;
         if (NetworkScanConcurrency > 256) NetworkScanConcurrency = 256;
+        if (BottomPaneHeight < 120) BottomPaneHeight = 210;
+        if (BottomPaneHeight > 600) BottomPaneHeight = 600;
     }
 
     /// <summary>

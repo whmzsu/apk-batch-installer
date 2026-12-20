@@ -6,7 +6,7 @@ namespace ApkInstaller.Views;
 /// <summary>
 /// 主界面：左设备 / 中 APK / 右任务控制，底部日志-统计-历史 Tab。
 /// M1 基础可用，覆盖脚本全部功能（设备发现/版本/批量装/跳过/并发/干跑/强制/自启/统计/历史/回滚）。
-/// 监听模式与托盘属 M1.1/M4，本版不接入。
+/// 1.6.0：菜单栏 + 快捷键、底部面板可拖拽/折叠、托盘常驻与开机自启。
 /// </summary>
 public sealed class MainForm : Form
 {
@@ -30,6 +30,7 @@ public sealed class MainForm : Form
     private readonly Button _btnRescan = new();
     private readonly Button _btnSettings = new();
     private readonly ToolStripStatusLabel _statusHint = new() { ForeColor = Color.DimGray };
+    private readonly ToolStripStatusLabel _statusAuto = new() { ForeColor = Color.DimGray };
     private readonly ToolStripStatusLabel _statusAlert = new() { ForeColor = Color.Firebrick };
     private readonly ToolStripStatusLabel _progressLabel = new() { Visible = false };
     private readonly ToolStripProgressBar _statusProgress = new()
@@ -61,6 +62,14 @@ public sealed class MainForm : Form
     private readonly CheckBox _chkWatching = new();
     private readonly TextBox _dirBox = new();
     private readonly TabControl _tabs = new();
+    private readonly Splitter _bottomSplitter = new() { Dock = DockStyle.Bottom, Height = 6 };
+    private readonly ToolTip _tips = new() { AutoPopDelay = 8000, InitialDelay = 400, ReshowDelay = 200 };
+    private readonly TextBox _historyFilter = new();
+    private readonly System.Windows.Forms.Timer _statusTimer = new() { Interval = 5000 };
+    private IReadOnlyList<string[]> _historyRows = Array.Empty<string[]>();
+    private string[]? _historyHeader;
+    private bool _historyTruncated;
+    private AutoUpdateStatus? _autoStatus;
 
     // 版本看板（M1.1）
     private readonly DataGridView _versionGrid = new();
@@ -103,8 +112,21 @@ public sealed class MainForm : Form
         "授权后会自动识别，无需重插。";
     private static readonly string[] ApkHeaders = { "APK 文件", "包名", "版本名", "versionCode", "大小", "绝对路径" };
 
-    public MainForm()
+    // ---- 菜单栏 / 系统托盘（P2 + M4）----
+    private readonly MenuStrip _menu = new();
+    private readonly ToolStripMenuItem _groupMenuItem = new("按分组勾选") { Tag = "groups" };
+    private NotifyIcon? _trayIcon;
+    private ContextMenuStrip? _trayMenu;
+    private ToolStripMenuItem? _trayStatusItem;
+    private ToolStripMenuItem? _trayWatchItem;
+    private readonly bool _startInTray;
+    private bool _allowClose;
+    private bool _trayHintShown;
+    private bool _syncingTrayWatch;
+
+    public MainForm(bool startInTray = false)
     {
+        _startInTray = startInTray;
         _settings = AppSettings.Load();
         _labels = new DeviceLabelStore(_settings.ResolvedDeviceLabelFile);
         _labels.Changed += () =>
@@ -154,16 +176,46 @@ public sealed class MainForm : Form
         Shown += (_, _) =>
         {
             ApplyColumnWidths();
+            ApplyBottomPaneState();
+            SetupTray();
+            UpdateAutoRuntimeStatus();
             if (_labels.LoadWarning != null) LogLine(_labels.LoadWarning, Color.Orange);
             if (_networkAdb?.LoadWarning != null) LogLine(_networkAdb.LoadWarning, Color.Orange);
             if (_networkAdb is { TargetCount: > 0 })
                 LogLine($"网络设备：已加载 {_networkAdb.TargetCount} 个保存的无线设备，后台自动重连", Color.DimGray);
             _networkAdb?.Start();
+            // 开机自启（--tray）：只留托盘图标，后台循环照常运行
+            if (_startInTray && _settings.TrayEnabled) HideToTray(showTip: false);
         };
-        Resize += (_, _) => ApplyColumnWidths();
+        Resize += (_, _) =>
+        {
+            ApplyColumnWidths();
+            if (_settings.MinimizeToTray && _settings.TrayEnabled &&
+                WindowState == FormWindowState.Minimized && !_startInTray)
+                HideToTray(showTip: false);
+        };
+        // 关闭按钮：托盘启用时收进托盘（后台自动更新不中断），托盘菜单「退出」才真正退出
+        FormClosing += (_, e) =>
+        {
+            if (_allowClose || !_settings.TrayEnabled || !_settings.CloseToTray ||
+                e.CloseReason != CloseReason.UserClosing) return;
+            e.Cancel = true;
+            HideToTray(showTip: true);
+        };
+        _statusTimer.Tick += (_, _) => UpdateAutoRuntimeStatus();
+        _statusTimer.Start();
         // 关闭时停止自动更新轮询并取消手动任务（避免后台 adb 进程残留）
         FormClosed += (_, _) =>
         {
+            _statusTimer.Stop();
+            _statusTimer.Dispose();
+            _tips.Dispose();
+            if (_trayIcon != null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
             try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
             _autoUpdate?.Dispose();
             _autoUpdate = null;
@@ -206,6 +258,7 @@ public sealed class MainForm : Form
         _chkLaunch.Checked = settings.LaunchAfterInstall;
         _chkWatching.Checked = settings.AutoWatchEnabled;
         UpdateAutoStatus();
+        ApplyTraySettings();
 
         if (!refresh) return;
         RefreshDevices();
@@ -252,6 +305,8 @@ public sealed class MainForm : Form
         if (!_settings.AutoWatchEnabled && !_settings.AutoScheduleEnabled)
         {
             UpdateAutoStatus();
+            UpdateAutoRuntimeStatus();
+            SyncTrayWatch();
             return;
         }
 
@@ -280,10 +335,13 @@ public sealed class MainForm : Form
         service.DeviceDetected += OnAutoDeviceDetected;
         service.DeviceStateChanged += OnAutoDeviceStateChanged;
         service.RunCompleted += OnAutoRunCompleted;
+        service.StatusChanged += OnAutoStatusChanged;
 
         _autoUpdate = service;
         service.Start();
         UpdateAutoStatus();
+        UpdateAutoRuntimeStatus();
+        SyncTrayWatch();
         var mode = new List<string>();
         if (_settings.AutoWatchEnabled) mode.Add("监听插入设备");
         if (_settings.AutoScheduleEnabled) mode.Add($"定时每 {_settings.AutoScheduleMinutes} 分钟");
@@ -309,10 +367,11 @@ public sealed class MainForm : Form
         var netOnline = _deviceList.Items.Cast<ListViewItem>()
             .Count(i => i.Tag is DeviceInfo d && d.IsOnline && NetworkAdbTarget.IsNetworkSerial(d.Serial));
 
-        // 提示只留配置信息；告警单独成标签，避免长句被状态栏裁掉后看不到关键问题
-        var hints = new List<string> { $"自动更新: {auto}", $"仓库自动刷新: {(s.AutoRefreshRepository ? "开" : "关")}" };
+        // 提示只留配置信息；自动更新运行态由独立的 _statusAuto 标签展示，这里不再重复
+        var hints = new List<string> { $"仓库自动刷新: {(s.AutoRefreshRepository ? "开" : "关")}" };
         if (netSaved > 0) hints.Add($"无线 {netOnline} 在线/{netSaved} 已保存");
         _statusHint.Text = string.Join("   ", hints);
+        _statusHint.ToolTipText = "自动更新配置: " + auto;
 
         var alerts = new List<string>();
         if (unauthorized > 0) alerts.Add($"未授权 {unauthorized} 台：请在设备屏幕点「允许 USB 调试」");
@@ -507,6 +566,12 @@ public sealed class MainForm : Form
         LoadHistory();
         SetStatus($"自动更新完成（{result.Reason}）：成功 {result.Ok} / 跳过 {result.Skip} / 失败 {result.Fail}" +
                   (result.StoppedAtCanary ? "（灰度拦截，已停止全量）" : ""));
+        // 无人值守时不骚扰：只有失败或灰度拦截才弹托盘气泡
+        if (result.Fail > 0 || result.StoppedAtCanary)
+            ShowBalloon("自动更新需要关注",
+                $"成功 {result.Ok} / 跳过 {result.Skip} / 失败 {result.Fail}" +
+                (result.StoppedAtCanary ? "，灰度拦截已停止全量" : "") + "；详情见日志/统计页",
+                ToolTipIcon.Warning);
         _tabs.Invalidate();
     }
 
@@ -795,25 +860,32 @@ public sealed class MainForm : Form
         var bar = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 4,
+            ColumnCount = 3,
             RowCount = 1,
             Margin = new Padding(0),
         };
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bar.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
+        // AutoSize 列 + Dock=Fill 的按钮会互相收敛到最小宽度、把「更新落后设备」裁掉；
+        // 与 1.4.2 修「扫描子目录」同理：按钮自身 AutoSize，列宽按 PreferredSize 固定。
         _btnCheckVersions.Text = "检查版本";
-        _btnCheckVersions.Dock = DockStyle.Fill;
+        _btnCheckVersions.AutoSize = true;
+        _btnCheckVersions.Dock = DockStyle.None;
+        _btnCheckVersions.Anchor = AnchorStyles.Left;
         _btnCheckVersions.Margin = new Padding(4, 3, 4, 3);
         _btnCheckVersions.Click += async (_, _) => await CheckVersionsAsync();
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,
+            _btnCheckVersions.PreferredSize.Width + _btnCheckVersions.Margin.Horizontal + 4));
         bar.Controls.Add(_btnCheckVersions, 0, 0);
 
         _btnUpdateOutdated.Text = "更新落后设备";
-        _btnUpdateOutdated.Dock = DockStyle.Fill;
+        _btnUpdateOutdated.AutoSize = true;
+        _btnUpdateOutdated.Dock = DockStyle.None;
+        _btnUpdateOutdated.Anchor = AnchorStyles.Left;
         _btnUpdateOutdated.Margin = new Padding(0, 3, 4, 3);
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,
+            _btnUpdateOutdated.PreferredSize.Width + _btnUpdateOutdated.Margin.Horizontal + 4));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         _btnUpdateOutdated.Click += async (_, _) => await UpdateOutdatedAsync();
         bar.Controls.Add(_btnUpdateOutdated, 1, 0);
 
@@ -1102,26 +1174,433 @@ public sealed class MainForm : Form
         Controls.Add(grid);
         Controls.Add(top);
 
-        // 底部 Tab
+        // 底部 Tab + 可拖拽分隔条（P2）：Splitter 必须先于 _tabs 加入，才能拖动 _tabs 的高度
         _tabs.Dock = DockStyle.Bottom;
-        _tabs.Height = 270;
+        _tabs.Height = _settings.BottomPaneHeight;
         SetupLogTab();
         SetupStatsTab();
         SetupHistoryTab();
         SetupVersionTab();
+        // MinSize 是底方面板最小高度，MinExtra 是主区最小高度
+        _bottomSplitter.MinSize = 120;
+        _bottomSplitter.MinExtra = 200;
+        _bottomSplitter.SplitterMoved += (_, _) =>
+        {
+            _settings.BottomPaneHeight = Math.Max(120, Math.Min(600, _tabs.Height));
+            SaveSettingsQuietly();
+            ApplyColumnWidths();
+        };
+        Controls.Add(_bottomSplitter);
         Controls.Add(_tabs);
 
-        // 状态栏：左侧结果文字 → 独立告警标签（可点开设置）→ 右侧精简提示（Spring 占剩余宽度）
+        // 状态栏：结果文字 → 进度 → 独立告警 → 自动更新运行态 → 配置概要（Spring 占剩余宽度）
         var status = new StatusStrip();
         status.Items.Add(_statusLabel);
         status.Items.Add(_progressLabel);
         status.Items.Add(_statusProgress);
         _statusAlert.Click += (_, _) => { if (_dependencyIssue) OpenSettings(); };
         status.Items.Add(_statusAlert);
+        _statusAuto.Text = "自动更新: 未启用";
+        status.Items.Add(_statusAuto);
         _statusHint.Spring = true;
         _statusHint.TextAlign = ContentAlignment.MiddleLeft;
         status.Items.Add(_statusHint);
         Controls.Add(status);
+
+        // 菜单栏最后加入：Dock=Top 时位于窗体最上方（P2：批量操作不再只藏在右键菜单）
+        BuildMenuStrip();
+        MainMenuStrip = _menu;
+        Controls.Add(_menu);
+        SetupToolTips();
+    }
+
+    // ---------- 菜单栏 / 快捷键 / ToolTip（P2）----------
+
+    private void BuildMenuStrip()
+    {
+        static ToolStripMenuItem Item(string text, Action onClick, string scope, string? keys = null)
+        {
+            var item = new ToolStripMenuItem(text, null, (_, _) => onClick());
+            item.Tag = scope;
+            // 只显示快捷键文字、不做自动派发：由 ProcessCmdKey 统一按焦点列表处理，
+            // 避免与 TextBox 的 Ctrl+A 冲突，也避免菜单快捷键和自定义处理双重触发。
+            if (keys != null) item.ShortcutKeyDisplayString = keys;
+            return item;
+        }
+
+        var file = new ToolStripMenuItem("文件(&F)");
+        file.DropDownItems.Add(Item("设置...", OpenSettings, "always"));
+        file.DropDownItems.Add(Item("网络设备...", OpenNetworkForm, "no-busy"));
+        file.DropDownItems.Add(new ToolStripSeparator());
+        file.DropDownItems.Add(Item("退出", ExitApplication, "always", "Alt+F4"));
+
+        var select = new ToolStripMenuItem("选择(&S)");
+        select.DropDownItems.Add(Item("全选（当前焦点列表）", () => SetCurrentListChecks(true), "any-list", "Ctrl+A"));
+        select.DropDownItems.Add(Item("全不选（当前焦点列表）", () => SetCurrentListChecks(false), "any-list", "Ctrl+Shift+A"));
+        select.DropDownItems.Add(Item("反选（当前焦点列表）", InvertCurrentListChecks, "any-list", "Ctrl+I"));
+        select.DropDownItems.Add(new ToolStripSeparator());
+        select.DropDownItems.Add(_groupMenuItem);
+        select.DropDownItems.Add(new ToolStripSeparator());
+        select.DropDownItems.Add(Item("设备：全选在线设备", () => SetAllDeviceChecks(true), "device-items"));
+        select.DropDownItems.Add(Item("设备：全不选", () => SetAllDeviceChecks(false), "device-items"));
+        select.DropDownItems.Add(Item("设备：反选", InvertDeviceChecks, "device-items"));
+        select.DropDownItems.Add(new ToolStripSeparator());
+        select.DropDownItems.Add(Item("APK：全选", () => SetAllApkChecks(true), "apk-items"));
+        select.DropDownItems.Add(Item("APK：全不选", () => SetAllApkChecks(false), "apk-items"));
+        select.DropDownItems.Add(Item("APK：反选", InvertApkChecks, "apk-items"));
+
+        var device = new ToolStripMenuItem("设备(&D)");
+        device.DropDownItems.Add(Item("刷新设备", RefreshDevices, "no-busy", "F5"));
+        device.DropDownItems.Add(Item("编辑别名 / 分组 / 标签...", OpenDeviceLabelForm, "no-busy"));
+        device.DropDownItems.Add(new ToolStripSeparator());
+        device.DropDownItems.Add(Item("删除高亮设备（仅隐藏）", IgnoreSelectedDevices, "device-selected"));
+        device.DropDownItems.Add(Item("删除勾选设备（仅隐藏）", IgnoreCheckedDevices, "device-checked"));
+        device.DropDownItems.Add(Item("恢复已隐藏设备", RestoreHiddenDevices, "restore"));
+
+        var apk = new ToolStripMenuItem("仓库(&K)");
+        apk.DropDownItems.Add(Item("添加目录...", AddDirectoryFromDialog, "no-busy", "Ctrl+O"));
+        apk.DropDownItems.Add(Item("扫描目录", ScanDirectories, "no-busy"));
+        apk.DropDownItems.Add(Item("刷新仓库", RefreshRepository, "no-busy", "Ctrl+R"));
+        apk.DropDownItems.Add(new ToolStripSeparator());
+        apk.DropDownItems.Add(Item("删除高亮条目（保留文件）", RemoveSelectedEntries, "apk-selected"));
+        apk.DropDownItems.Add(Item("删除勾选条目（保留文件）", RemoveCheckedEntries, "apk-checked"));
+
+        var view = new ToolStripMenuItem("视图(&V)");
+        view.DropDownItems.Add(Item("折叠 / 展开底部面板", ToggleBottomPane, "always", "F6"));
+        view.DropDownItems.Add(new ToolStripSeparator());
+        for (var i = 0; i < _tabs.TabPages.Count; i++)
+        {
+            var index = i;
+            var name = _tabs.TabPages[i].Text;
+            view.DropDownItems.Add(Item(name, () => _tabs.SelectedIndex = index, "always"));
+        }
+
+        var help = new ToolStripMenuItem("帮助(&H)");
+        help.DropDownItems.Add(Item("关于", ShowAbout, "always", "F1"));
+
+        _menu.Items.AddRange(new ToolStripItem[] { file, select, device, apk, view, help });
+        foreach (ToolStripMenuItem top in _menu.Items)
+        {
+            top.DropDownOpening += (sender, _) =>
+            {
+                if (sender is not ToolStripMenuItem menu) return;
+                if (menu == select) FillGroupMenu();
+                ApplyMenuState(menu.DropDownItems);
+            };
+        }
+    }
+
+    private void FillGroupMenu()
+    {
+        _groupMenuItem.DropDownItems.Clear();
+        foreach (var group in _labels.Groups)
+        {
+            var captured = group;
+            _groupMenuItem.DropDownItems.Add(new ToolStripMenuItem(group, null,
+                (_, _) => CheckGroup(captured)));
+        }
+        if (_labels.Groups.Count == 0)
+            _groupMenuItem.DropDownItems.Add(new ToolStripMenuItem("（还没有分组，先在「设备」里编辑标注）")
+            { Enabled = false });
+    }
+
+    private void ApplyMenuState(ToolStripItemCollection items)
+    {
+        var busy = _manualBusy || _repoBusy || _taskBusy.IsBusy;
+        var values = new Dictionary<string, bool>
+        {
+            ["always"] = true,
+            ["no-busy"] = !busy,
+            ["any-list"] = _deviceList.Items.Count > 0 || _apkList.Items.Count > 0,
+            ["device-items"] = _deviceList.Items.Count > 0,
+            ["device-checked"] = _deviceList.CheckedItems.Count > 0,
+            ["device-selected"] = _deviceList.SelectedItems.Count > 0,
+            ["apk-items"] = _apkList.Items.Count > 0,
+            ["apk-checked"] = _apkList.CheckedItems.Count > 0,
+            ["apk-selected"] = _apkList.SelectedItems.Count > 0,
+            ["groups"] = _labels.Groups.Count > 0,
+            ["restore"] = _settings.IgnoredDeviceSerials.Count > 0,
+        };
+        foreach (ToolStripItem item in items)
+        {
+            if (item.Tag is string tag && values.TryGetValue(tag, out var enabled))
+                item.Enabled = enabled;
+        }
+    }
+
+    /// <summary>快捷键统一在此派发；文本输入控件保留自己的组合键（如 Ctrl+A 全选文字）。</summary>
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (ActiveControl is TextBoxBase or ComboBox)
+            return base.ProcessCmdKey(ref msg, keyData);
+        switch (keyData)
+        {
+            case Keys.Control | Keys.A: SetCurrentListChecks(true); return true;
+            case Keys.Control | Keys.Shift | Keys.A: SetCurrentListChecks(false); return true;
+            case Keys.Control | Keys.I: InvertCurrentListChecks(); return true;
+            case Keys.Control | Keys.O: AddDirectoryFromDialog(); return true;
+            case Keys.Control | Keys.R: if (!_manualBusy && !_repoBusy && !_taskBusy.IsBusy) RefreshRepository(); return true;
+            case Keys.F5: if (!_manualBusy && !_repoBusy && !_taskBusy.IsBusy) RefreshDevices(); return true;
+            case Keys.F6: ToggleBottomPane(); return true;
+            case Keys.F1: ShowAbout(); return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    /// <summary>Ctrl+A / Ctrl+Shift+A 作用于当前焦点列表；没焦点时默认设备列表。</summary>
+    private void SetCurrentListChecks(bool isChecked)
+    {
+        if (_apkList.ContainsFocus) SetAllApkChecks(isChecked);
+        else SetAllDeviceChecks(isChecked);
+    }
+
+    private void InvertCurrentListChecks()
+    {
+        if (_apkList.ContainsFocus) InvertApkChecks();
+        else InvertDeviceChecks();
+    }
+
+    private void ShowAbout()
+    {
+        MessageBox.Show(this,
+            $"APK 批量安装器 v{typeof(MainForm).Assembly.GetName().Version}\n\n" +
+            "USB / 网络 ADB 批量安装与自动更新；不 root、不装设备端 App。\n\n" +
+            "快捷键：Ctrl+A 全选 / Ctrl+Shift+A 全不选 / Ctrl+I 反选（作用于焦点列表）\n" +
+            "F5 刷新设备 · Ctrl+R 刷新仓库 · Ctrl+O 添加目录 · F6 折叠底部面板 · F1 关于\n\n" +
+            "项目主页：github.com/whmzsu/apk-batch-installer",
+            "关于", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private void SetupToolTips()
+    {
+        _tips.SetToolTip(_btnRefresh, "重新执行 adb devices 列出当前连接的设备（不改动 APK 仓库）");
+        _tips.SetToolTip(_btnNetwork, "网络设备：手动 IP+端口、USB 转无线、Android 11+ 配对、局域网扫描");
+        _tips.SetToolTip(_btnScan, "重新枚举已配置的 APK 目录，解析新增/变动的 APK 元数据（较慢）");
+        _tips.SetToolTip(_btnRescan, "校验仓库缓存里的路径是否还存在并重载仓库文件，不重新枚举目录");
+        _tips.SetToolTip(_btnSettings, "设置：adb/aapt 路径、自动更新、网络 ADB、系统托盘与开机自启");
+        _tips.SetToolTip(_dirBox, "一行一个 APK 目录；编辑后离开输入框即自动应用并扫描（有状态栏与日志反馈）");
+        _tips.SetToolTip(_chkRecursive, "勾选后连子目录一起扫描；变更会立即重新扫描");
+        _tips.SetToolTip(_chkWatching, "插上设备自动检查并安装更新；也可在托盘右键菜单里开关");
+        _tips.SetToolTip(_btnStart, "对勾选的设备安装勾选的 APK（同版本默认跳过）");
+        _tips.SetToolTip(_btnCancel, "取消当前安装；等待正在执行的 adb 命令结束后停止");
+        _tips.SetToolTip(_btnRollback, "先卸载再安装旧版，应用数据会丢失");
+        _tips.SetToolTip(_jobs, "同时安装的任务并发数");
+        _tips.SetToolTip(_deviceList, "右键或「选择 / 设备」菜单可批量勾选、按分组勾选、编辑别名分组标签");
+        _tips.SetToolTip(_apkList, "可直接把 .apk 文件拖进来（只记录路径，不移动文件）");
+        _tips.SetToolTip(_historyFilter, "输入关键字后回车或点「筛选」，在最近历史里定位设备/包名/结果/详情");
+        _tips.SetToolTip(_bottomSplitter, "拖动可调整底部面板高度；F6 折叠/展开");
+        _statusAuto.ToolTipText = "自动更新运行态：上次完成 / 下次预计 / 本轮结果";
+    }
+
+    // ---------- 底部面板（P2）----------
+
+    private void ApplyBottomPaneState()
+    {
+        var collapsed = _settings.BottomPaneCollapsed;
+        _tabs.Visible = !collapsed;
+        _bottomSplitter.Visible = !collapsed;
+        if (!collapsed)
+        {
+            // 底部面板不能超过当前窗体能给出的高度：小窗口下至少给主区留 ~200px
+            var limit = Math.Max(120, Math.Min(600, ClientSize.Height - 360));
+            _tabs.Height = Math.Clamp(_settings.BottomPaneHeight, 120, limit);
+        }
+        PerformLayout();
+        ApplyColumnWidths();
+    }
+
+    private void ToggleBottomPane()
+    {
+        _settings.BottomPaneCollapsed = !_settings.BottomPaneCollapsed;
+        SaveSettingsQuietly();
+        ApplyBottomPaneState();
+        SetStatus(_settings.BottomPaneCollapsed
+            ? "底部面板已折叠（F6 展开）"
+            : "底部面板已展开（可拖动分隔条调整高度）");
+    }
+
+    // ---------- 自动更新运行态（P2）----------
+
+    private void OnAutoStatusChanged()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(UpdateAutoRuntimeStatus)); }
+            catch (InvalidOperationException) { }
+            return;
+        }
+        UpdateAutoRuntimeStatus();
+    }
+
+    private void UpdateAutoRuntimeStatus()
+    {
+        if (IsDisposed) return;
+        var now = DateTime.Now;
+        var status = _autoUpdate?.GetStatus(_settings)
+                     ?? new AutoUpdateStatus(false, false, null, null, null, false);
+        _autoStatus = status;
+        _statusAuto.Text = status.ShortText(now);
+        _statusAuto.ToolTipText = status.DetailText(now);
+        if (_trayStatusItem != null)
+        {
+            _trayStatusItem.Text = status.ShortText(now);
+            _trayStatusItem.ToolTipText = status.DetailText(now);
+        }
+        if (_trayIcon != null)
+        {
+            var text = "APK 批量安装器 · " + status.ShortText(now);
+            _trayIcon.Text = text.Length > 63 ? text[..63] : text;
+        }
+    }
+
+    // ---------- 系统托盘 / 开机自启（M4）----------
+
+    /// <summary>设置页保存后即时生效：托盘图标、自启项、底部面板、运行态展示。</summary>
+    private void ApplyTraySettings()
+    {
+        if (_settings.TrayEnabled && _trayIcon == null && IsHandleCreated)
+        {
+            SetupTray();
+        }
+        else if (!_settings.TrayEnabled && _trayIcon != null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _trayIcon = null;
+            _trayMenu?.Dispose();
+            _trayMenu = null;
+            _trayStatusItem = null;
+            _trayWatchItem = null;
+            // 关掉托盘时如果窗口正藏在托盘里，必须恢复，否则用户找不到程序
+            if (!Visible) ShowMainWindow();
+        }
+        try
+        {
+            StartupManager.SetEnabled(_settings.RunAtStartup, Application.ExecutablePath);
+        }
+        catch (Exception ex)
+        {
+            LogLine("开机自启设置失败：" + ex.Message, Color.Red);
+        }
+        if (IsHandleCreated) ApplyBottomPaneState();
+        UpdateAutoRuntimeStatus();
+        SyncTrayWatch();
+    }
+
+    private void SetupTray()
+    {
+        if (!_settings.TrayEnabled) return;
+        _trayMenu = new ContextMenuStrip();
+        _trayStatusItem = new ToolStripMenuItem("自动更新: 未启用") { Enabled = false };
+        _trayMenu.Items.Add(_trayStatusItem);
+        _trayMenu.Items.Add(new ToolStripSeparator());
+        _trayMenu.Items.Add(new ToolStripMenuItem("显示主界面", null, (_, _) => ShowMainWindow()));
+        _trayWatchItem = new ToolStripMenuItem("监听模式（插上设备自动装）") { CheckOnClick = true };
+        _trayWatchItem.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTrayWatch || _trayWatchItem == null) return;
+            _chkWatching.Checked = _trayWatchItem.Checked;
+        };
+        _trayMenu.Items.Add(_trayWatchItem);
+        _trayMenu.Items.Add(new ToolStripMenuItem("立即检查更新", null, async (_, _) => await TrayRunNowAsync()));
+        _trayMenu.Items.Add(new ToolStripMenuItem("设置...", null, (_, _) => { ShowMainWindow(); OpenSettings(); }));
+        _trayMenu.Items.Add(new ToolStripSeparator());
+        _trayMenu.Items.Add(new ToolStripMenuItem("退出", null, (_, _) => ExitApplication()));
+
+        _trayMenu.Opening += (_, _) => UpdateTrayMenu();
+        _trayIcon = new NotifyIcon
+        {
+            Icon = SystemIcons.Application,
+            Text = "APK 批量安装器",
+            ContextMenuStrip = _trayMenu,
+            Visible = true,
+        };
+        _trayIcon.DoubleClick += (_, _) => ShowMainWindow();
+        UpdateTrayMenu();
+    }
+
+    private void UpdateTrayMenu()
+    {
+        if (_trayStatusItem != null && _autoStatus != null)
+            _trayStatusItem.Text = _autoStatus.ShortText(DateTime.Now);
+        SyncTrayWatch();
+    }
+
+    private void SyncTrayWatch()
+    {
+        if (_trayWatchItem == null) return;
+        _syncingTrayWatch = true;
+        try { _trayWatchItem.Checked = _settings.AutoWatchEnabled; }
+        finally { _syncingTrayWatch = false; }
+    }
+
+    private void ShowBalloon(string title, string text, ToolTipIcon icon)
+    {
+        if (!_settings.TrayEnabled || !_settings.TrayBalloonEnabled || _trayIcon == null) return;
+        try { _trayIcon.ShowBalloonTip(5000, title, text, icon); }
+        catch (InvalidOperationException) { /* 托盘尚未就绪 */ }
+    }
+
+    private void ShowMainWindow()
+    {
+        if (IsDisposed) return;
+        Show();
+        ShowInTaskbar = true;
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        BringToFront();
+        Activate();
+    }
+
+    private void HideToTray(bool showTip)
+    {
+        if (_trayIcon == null)
+        {
+            WindowState = FormWindowState.Minimized;
+            return;
+        }
+        ShowInTaskbar = false;
+        Hide();
+        if (showTip && !_trayHintShown)
+        {
+            _trayHintShown = true;
+            ShowBalloon("已收进系统托盘",
+                "后台自动更新继续运行；双击托盘图标恢复窗口，右键菜单可退出。", ToolTipIcon.Info);
+        }
+    }
+
+    private void ExitApplication()
+    {
+        if (_manualBusy || _taskBusy.IsBusy)
+        {
+            var answer = MessageBox.Show(this,
+                "安装或自动更新任务正在进行，确定要退出吗？\n退出会中断当前任务。",
+                "退出", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            if (answer != DialogResult.Yes) return;
+        }
+        _allowClose = true;
+        Close();
+    }
+
+    private async Task TrayRunNowAsync()
+    {
+        if (_autoUpdate == null)
+        {
+            ShowBalloon("自动更新未启用", "请先在设置里开启监听模式或定时窗口。", ToolTipIcon.Warning);
+            return;
+        }
+        if (_manualBusy || _taskBusy.IsBusy)
+        {
+            ShowBalloon("已有任务在运行", "等当前安装/自动更新结束后再试。", ToolTipIcon.Warning);
+            return;
+        }
+        ShowBalloon("立即检查更新", "正在检查在线设备…", ToolTipIcon.Info);
+        var result = await _autoUpdate.RunNowAsync();
+        if (result != null)
+            ShowBalloon("自动更新完成",
+                $"成功 {result.Ok} / 跳过 {result.Skip} / 失败 {result.Fail}" +
+                (result.StoppedAtCanary ? "（灰度拦截）" : ""),
+                result.Fail > 0 ? ToolTipIcon.Warning : ToolTipIcon.Info);
     }
 
     // 统一面板骨架：第 0 行标题（固定高），第 1 行内容（Fill），可选第 2 行按钮（固定高）。
@@ -1836,6 +2315,7 @@ public sealed class MainForm : Form
             _settings.AutoWatchEnabled = _chkWatching.Checked;
             SaveSettingsQuietly();
             RestartAutoUpdate();
+            SyncTrayWatch();
             if (!_chkWatching.Checked)
                 LogLine("自动更新：监听模式已关闭", Color.DimGray);
         };
@@ -1926,6 +2406,10 @@ public sealed class MainForm : Form
         _statsGrid.AllowUserToAddRows = false;
         _statsGrid.RowHeadersVisible = false;
         _statsGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        _statsGrid.ShowCellToolTips = true;
+        // 失败明细的「原因 + 建议」往往是长文本：允许换行 + 行高自适应，鼠标悬停看全文
+        _statsGrid.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+        _statsGrid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.DisplayedCells;
         var page = new TabPage("统计") { Controls = { _statsGrid } };
         _tabs.TabPages.Add(page);
     }
@@ -1937,7 +2421,48 @@ public sealed class MainForm : Form
         _historyGrid.AllowUserToAddRows = false;
         _historyGrid.RowHeadersVisible = false;
         _historyGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-        _historyPage = new TabPage("历史") { Controls = { _historyGrid } };
+        _historyGrid.ShowCellToolTips = true;
+
+        // 顶部过滤条：最近 2000 条里按设备/包名/结果/详情关键字定位（P2）
+        var bar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 4,
+            RowCount = 1,
+            Padding = new Padding(6, 4, 6, 4),
+            Margin = new Padding(0),
+        };
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        bar.Controls.Add(new Label
+        {
+            Text = "过滤:", AutoSize = true, Anchor = AnchorStyles.Left,
+            TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0, 4, 6, 0),
+        }, 0, 0);
+        _historyFilter.Dock = DockStyle.Fill;
+        _historyFilter.Margin = new Padding(0, 0, 6, 0);
+        _historyFilter.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            ApplyHistoryFilter();
+        };
+        bar.Controls.Add(_historyFilter, 1, 0);
+        var btnFilter = new Button { Text = "筛选", AutoSize = true, MinimumSize = new Size(64, 26), Margin = new Padding(0, 0, 6, 0) };
+        btnFilter.Click += (_, _) => ApplyHistoryFilter();
+        bar.Controls.Add(btnFilter, 2, 0);
+        var btnClear = new Button { Text = "清除", AutoSize = true, MinimumSize = new Size(64, 26), Margin = new Padding(0) };
+        btnClear.Click += (_, _) => { _historyFilter.Text = ""; ApplyHistoryFilter(); };
+        bar.Controls.Add(btnClear, 3, 0);
+
+        _historyPage = new TabPage("历史");
+        _historyPage.Controls.Add(_historyGrid);
+        _historyPage.Controls.Add(bar);
         _tabs.TabPages.Add(_historyPage);
     }
 
@@ -2003,6 +2528,9 @@ public sealed class MainForm : Form
         _dirBox.Text = string.Join(Environment.NewLine, _apkDirs);
         _settings.ApkDirectories = _apkDirs.ToList();
         SaveSettingsQuietly();
+        // 目录框失去焦点时是「静默应用」，这里补一条可见反馈，避免用户不知道改动已生效
+        SetStatus($"APK 目录已应用（{_apkDirs.Count} 个），正在扫描…");
+        LogLine($"APK 目录已更新为 {_apkDirs.Count} 个：{string.Join("；", _apkDirs)}", Color.DodgerBlue);
         RestartRepositoryWatcher();
         ScanDirectories();
     }
@@ -2517,34 +3045,67 @@ public sealed class MainForm : Form
         _statsGrid.Columns.Add("跳过", "跳过");
         _statsGrid.Columns.Add("失败", "失败");
         _statsGrid.Columns.Add("将装", "将装");
+        _statsGrid.Columns.Add("详情（失败原因 + 建议）", "详情（失败原因 + 建议）");
+        // 失败明细独立成「详情」列并给足宽度，不再把整串塞进均分的「名称」列
+        _statsGrid.Columns[0].FillWeight = 35F;
+        _statsGrid.Columns[1].FillWeight = 90F;
+        for (var i = 2; i <= 5; i++) _statsGrid.Columns[i].FillWeight = 25F;
+        _statsGrid.Columns[6].FillWeight = 180F;
 
         AddStatRow("总计", "-", s.Ok, s.Skip, s.Fail, s.Will);
         foreach (var (name, c) in s.ByDevice) AddStatRow("按设备", name, c.Ok, c.Skip, c.Fail, c.Will);
         foreach (var (name, c) in s.ByApk) AddStatRow("按 APK", name, c.Ok, c.Skip, c.Fail, c.Will);
-        foreach (var f in s.Failures) _statsGrid.Rows.Add("失败明细", $"{f.Serial} | {f.ApkName} | {f.Message}", "", "", "", "");
+        foreach (var f in s.Failures)
+        {
+            var name = $"{f.Serial} | {f.ApkName}";
+            var index = _statsGrid.Rows.Add("失败明细", name, "", "", "", "", f.Message);
+            var row = _statsGrid.Rows[index];
+            row.Cells[1].ToolTipText = name;
+            row.Cells[6].ToolTipText = f.Message;
+        }
     }
 
     private void AddStatRow(string dim, string name, int ok, int skip, int fail, int will) =>
-        _statsGrid.Rows.Add(dim, name, ok, skip, fail, will);
+        _statsGrid.Rows.Add(dim, name, ok, skip, fail, will, "");
 
     private void LoadHistory()
     {
         // 只从 CSV 尾部读最近若干条：定时窗口长期运行后文件可能有几十万行，
         // 全量 ReadAll 会把 UI 线程卡死；更早的记录仍完整保留在文件里。
         var page = _history.ReadRecent();
-        if (_historyPage != null)
-            _historyPage.Text = page.Truncated
-                ? $"历史（最近 {HistoryService.DefaultMaxRecords} 条）"
-                : "历史";
+        _historyTruncated = page.Truncated;
         var rows = page.Rows;
+        _historyHeader = rows.Count > 0 ? rows[0] : null;
+        _historyRows = rows.Count > 0 ? rows.Skip(1).ToList() : Array.Empty<string[]>();
+        ApplyHistoryFilter();
+    }
+
+    /// <summary>按关键字重建历史表格；表头与截断提示保留，长单元格用 ToolTip 看全文。</summary>
+    private void ApplyHistoryFilter()
+    {
+        if (_historyPage == null) return;
+        var keyword = _historyFilter.Text.Trim();
+        var filtered = HistoryRowFilter.Filter(_historyRows, keyword);
+        _historyPage.Text = (_historyTruncated ? $"历史（最近 {HistoryService.DefaultMaxRecords} 条）" : "历史")
+                           + (keyword.Length > 0 ? $" · 命中 {filtered.Count}" : "");
+
         _historyGrid.DataSource = null;
         _historyGrid.Columns.Clear();
         _historyGrid.Rows.Clear();
-        if (rows.Count == 0) return;
-        var cols = rows[0].Length;
-        for (var i = 0; i < cols; i++) _historyGrid.Columns.Add($"c{i}", rows[0][i]);
-        foreach (var row in rows.Skip(1)) _historyGrid.Rows.Add(row);
+        if (_historyHeader == null) return;
+        foreach (var name in _historyHeader) _historyGrid.Columns.Add($"c{_historyGrid.Columns.Count}", name);
+        foreach (var row in filtered)
+        {
+            var index = _historyGrid.Rows.Add(row);
+            var cells = _historyGrid.Rows[index].Cells;
+            for (var c = 0; c < row.Length && c < cells.Count; c++)
+                cells[c].ToolTipText = row[c];
+        }
     }
+
+    /// <summary>全局异常兜底在界面留痕：只给一句摘要，完整堆栈在 exe 同目录 error.log。</summary>
+    public void ReportInternalError(Exception ex) =>
+        LogLine($"内部异常已写入 error.log：{ex.GetType().Name}: {ex.Message}", Color.Red);
 
     private void LogLine(string text, Color color)
     {

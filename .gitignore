@@ -43,3 +43,6 @@ desktop.ini
 
 # WorkBuddy workspace data (not part of the project)
 .workbuddy/
+
+# Local scratch / verification harness projects (never committed, keep inside repo tmp/)
+tmp/
