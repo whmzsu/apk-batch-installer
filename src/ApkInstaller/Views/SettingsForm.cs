@@ -51,9 +51,25 @@ public sealed class SettingsForm : Form
         MinimumSize = new Size(620, 560);
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
+        // 32 行配置在 100% 缩放下也超过 920 的内容高度，允许最大化能一次看到更多行
+        MaximizeBox = true;
 
         BuildUi();
         LoadValues();
+    }
+
+    /// <summary>
+    /// AutoScaleMode.Dpi 会把窗体按缩放比例放大，高缩放 + 小屏幕时底部会超出屏幕。
+    /// 此时按实际工作区再钳一次高度（按钮条已固定在窗体底部，缩小后仍可点）。
+    /// </summary>
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        var area = Screen.FromHandle(Handle).WorkingArea;
+        var maxHeight = area.Height - 40;
+        if (Height > maxHeight) Height = Math.Max(MinimumSize.Height, maxHeight);
+        var maxWidth = area.Width - 40;
+        if (Width > maxWidth) Width = Math.Max(MinimumSize.Width, maxWidth);
     }
 
     private void BuildUi()
@@ -62,7 +78,7 @@ public sealed class SettingsForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 3,
-            RowCount = 32,
+            RowCount = 31,
             Padding = new Padding(12),
             AutoScroll = true,
         };
@@ -74,7 +90,6 @@ public sealed class SettingsForm : Form
         for (var i = 0; i < root.RowCount; i++)
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
         root.RowStyles[30].Height = 110F; // 当前解析可能包含长路径，需要足够高度 + 自动换行
-        root.RowStyles[31].Height = 44F;
 
         AddRow(root, 0, "adb.exe 路径:", _adbPath,
             MakeButton("浏览...", (_, _) => BrowseFile(_adbPath, "adb.exe|adb.exe|可执行文件 (*.exe)|*.exe|所有文件|*.*")));
@@ -229,7 +244,14 @@ public sealed class SettingsForm : Form
         _btnCancel.Text = "取消";
         _btnCancel.Width = 88;
         _btnCancel.Click += (_, _) => { DialogResult = DialogResult.Cancel; Close(); };
-        var buttonHost = new Panel();
+        // 按钮条固定在窗体底部，不放进 AutoScroll 的 TableLayoutPanel：
+        // 否则必须滚到最后一行才能点到「确定 / 取消」。
+        var buttonHost = new Panel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 44,
+            Padding = new Padding(12, 6, 12, 6),
+        };
         var buttons = new FlowLayoutPanel
         {
             Dock = DockStyle.Right,
@@ -240,11 +262,11 @@ public sealed class SettingsForm : Form
         buttons.Controls.Add(_btnOk);
         buttons.Controls.Add(_btnCancel);
         buttonHost.Controls.Add(buttons);
-        AddRow(root, 31, "", buttonHost, null);
 
         AcceptButton = _btnOk;
         CancelButton = _btnCancel;
         Controls.Add(root);
+        Controls.Add(buttonHost);
 
         _adbPath.TextChanged += (_, _) => UpdateResolved();
         _aaptPath.TextChanged += (_, _) => UpdateResolved();

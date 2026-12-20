@@ -30,6 +30,25 @@ public sealed class MainForm : Form
     private readonly Button _btnRescan = new();
     private readonly Button _btnSettings = new();
     private readonly ToolStripStatusLabel _statusHint = new() { ForeColor = Color.DimGray };
+    private readonly ToolStripStatusLabel _statusAlert = new() { ForeColor = Color.Firebrick };
+    private readonly ToolStripStatusLabel _progressLabel = new() { Visible = false };
+    private readonly ToolStripProgressBar _statusProgress = new()
+    {
+        Visible = false, Style = ProgressBarStyle.Continuous, Minimum = 0, Maximum = 100, Width = 120,
+    };
+    private readonly Label _deviceEmptyHint = new()
+    {
+        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Visible = false,
+        ForeColor = Color.DimGray, BackColor = SystemColors.Window,
+        Text = "还没有检测到设备\n\n请检查 USB 连接与「USB 调试」授权，\n或点下方「刷新设备」/「网络设备...」添加无线设备",
+    };
+    private readonly Label _apkEmptyHint = new()
+    {
+        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Visible = false,
+        ForeColor = Color.DimGray, BackColor = SystemColors.Window, AllowDrop = true,
+        Text = "APK 仓库还是空的\n\n点「添加目录...」选择 APK 目录，或直接把 APK 文件拖到这里\n（只记录路径，不移动文件）",
+    };
+    private bool _dependencyIssue;
     private readonly Button _btnStart = new();
     private readonly Button _btnCancel = new();
     private readonly Button _btnRollback = new();
@@ -76,6 +95,8 @@ public sealed class MainForm : Form
     private bool _apkSortAscending = true;
     private RepositoryWatcher? _repoWatcher;
     private bool _repoRescanPending;
+    private bool _refreshingDevices;
+    private bool _cancelling;
     private readonly HashSet<string> _loggedUnauthorized = new(StringComparer.Ordinal);
     private const string UnauthorizedTip =
         "设备未授权：请在手机/平板屏幕上点「允许 USB 调试」（建议勾选「始终允许」）。" +
@@ -287,12 +308,51 @@ public sealed class MainForm : Form
         var netSaved = _networkAdb?.TargetCount ?? 0;
         var netOnline = _deviceList.Items.Cast<ListViewItem>()
             .Count(i => i.Tag is DeviceInfo d && d.IsOnline && NetworkAdbTarget.IsNetworkSerial(d.Serial));
-        var network = netSaved > 0 ? $"   无线设备: {netOnline} 在线/{netSaved} 已保存" : "";
-        var hint = $"adb: {Path.GetFileName(s.ResolvedAdbPath)}   自动更新: {auto}   仓库自动刷新: {(s.AutoRefreshRepository ? "开" : "关")}{network}" +
-                   "   提示：拖入 APK 或拷入 APK 目录即入库，再勾选设备开始安装";
-        if (unauthorized > 0)
-            hint += $"   【未授权 {unauthorized} 台：请在手机/平板屏幕上点「允许 USB 调试」】";
-        _statusHint.Text = hint;
+
+        // 提示只留配置信息；告警单独成标签，避免长句被状态栏裁掉后看不到关键问题
+        var hints = new List<string> { $"自动更新: {auto}", $"仓库自动刷新: {(s.AutoRefreshRepository ? "开" : "关")}" };
+        if (netSaved > 0) hints.Add($"无线 {netOnline} 在线/{netSaved} 已保存");
+        _statusHint.Text = string.Join("   ", hints);
+
+        var alerts = new List<string>();
+        if (unauthorized > 0) alerts.Add($"未授权 {unauthorized} 台：请在设备屏幕点「允许 USB 调试」");
+        _dependencyIssue = !ToolAvailable(s.ResolvedAdbPath) || !ToolAvailable(s.ResolvedAaptPath);
+        if (_dependencyIssue) alerts.Add("找不到 adb / aapt，点此打开设置");
+        _statusAlert.Text = alerts.Count > 0 ? "【" + string.Join(" / ", alerts) + "】" : "";
+        _statusAlert.Visible = alerts.Count > 0;
+        _statusAlert.IsLink = _dependencyIssue;
+    }
+
+    /// <summary>配置值可能是绝对路径、SDK 探测结果或交给 PATH 解析的裸名。</summary>
+    private static bool ToolAvailable(string resolved)
+    {
+        if (File.Exists(resolved)) return true;
+        if (Path.IsPathRooted(resolved)) return false;
+        var name = resolved.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? resolved : resolved + ".exe";
+        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
+        {
+            if (string.IsNullOrWhiteSpace(dir)) continue;
+            try { if (File.Exists(Path.Combine(dir.Trim('"'), name))) return true; }
+            catch (ArgumentException) { /* PATH 里可能有非法字符条目 */ }
+        }
+        return false;
+    }
+
+    /// <summary>列表为空时给出「下一步做什么」的引导，不做成一片白板。</summary>
+    private void UpdateEmptyStates()
+    {
+        var noDevices = _deviceList.Items.Count == 0;
+        if (_deviceEmptyHint.Visible != noDevices)
+        {
+            _deviceEmptyHint.Visible = noDevices;
+            (noDevices ? _deviceEmptyHint : (Control)_deviceList).BringToFront();
+        }
+        var noApks = _apkList.Items.Count == 0;
+        if (_apkEmptyHint.Visible != noApks)
+        {
+            _apkEmptyHint.Visible = noApks;
+            (noApks ? _apkEmptyHint : (Control)_apkList).BringToFront();
+        }
     }
 
     private static string DeviceStateText(string state, string serial)
@@ -379,9 +439,11 @@ public sealed class MainForm : Form
             if (existing.Tag is not DeviceInfo d || !string.Equals(d.Serial, device.Serial, StringComparison.Ordinal)) continue;
             ApplyDeviceItem(existing, device);
             if (device.IsOnline && autoCheck && !existing.Checked) existing.Checked = true;
+            UpdateEmptyStates();
             return;
         }
         _deviceList.Items.Add(CreateDeviceItem(device, autoCheck));
+        UpdateEmptyStates();
     }
 
     /// <summary>未授权设备：每台只写一次日志，明确提示在设备屏幕上点「允许 USB 调试」。</summary>
@@ -633,17 +695,31 @@ public sealed class MainForm : Form
         var usbOnline = devices.Where(d => d.IsOnline && !NetworkAdbTarget.IsNetworkSerial(d.Serial)).ToList();
         if (usbOnline.Count == 0) return devices;
 
+        // 未缓存的 USB 设备才需要跑 adb getprop；限流并发避免几十台设备串行等待时界面长时间无响应。
+        var missing = usbOnline.Where(u => !_usbHwCache.ContainsKey(u.Serial)).ToList();
+        if (missing.Count > 0)
+        {
+            using var gate = new SemaphoreSlim(4, 4);
+            var probed = await Task.WhenAll(missing.Select(async u =>
+            {
+                await gate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    var hw = await _adb.GetHardwareSerialAsync(u.Serial).ConfigureAwait(false);
+                    return (Serial: u.Serial, Hw: hw);
+                }
+                catch { return (Serial: u.Serial, Hw: (string?)null); }
+                finally { gate.Release(); }
+            })).ConfigureAwait(true);
+            // 缓存只在 UI 线程写入（两个调用方都已切回 UI），避免与 ResolveHwSerial 并发读写
+            foreach (var (serial, hw) in probed)
+                if (!string.IsNullOrWhiteSpace(hw)) _usbHwCache[serial] = hw!;
+        }
+
         var usbHw = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var u in usbOnline)
-        {
-            if (!_usbHwCache.TryGetValue(u.Serial, out var hw))
-            {
-                try { hw = await _adb.GetHardwareSerialAsync(u.Serial).ConfigureAwait(false); }
-                catch { hw = null; }
-                if (!string.IsNullOrWhiteSpace(hw)) _usbHwCache[u.Serial] = hw!;
-            }
-            if (!string.IsNullOrWhiteSpace(hw)) usbHw.Add(hw!);
-        }
+            if (_usbHwCache.TryGetValue(u.Serial, out var hw) && !string.IsNullOrWhiteSpace(hw))
+                usbHw.Add(hw!);
         if (usbHw.Count == 0) return devices;
 
         return devices
@@ -684,6 +760,7 @@ public sealed class MainForm : Form
         {
             _deviceList.EndUpdate();
         }
+        UpdateEmptyStates();
         ReportUnauthorized(netDevices);
         UpdateAutoStatus();
     }
@@ -1034,10 +1111,15 @@ public sealed class MainForm : Form
         SetupVersionTab();
         Controls.Add(_tabs);
 
-        // 状态栏
+        // 状态栏：左侧结果文字 → 独立告警标签（可点开设置）→ 右侧精简提示（Spring 占剩余宽度）
         var status = new StatusStrip();
         status.Items.Add(_statusLabel);
-        status.Items.Add(new ToolStripStatusLabel { Text = "  " });
+        status.Items.Add(_progressLabel);
+        status.Items.Add(_statusProgress);
+        _statusAlert.Click += (_, _) => { if (_dependencyIssue) OpenSettings(); };
+        status.Items.Add(_statusAlert);
+        _statusHint.Spring = true;
+        _statusHint.TextAlign = ContentAlignment.MiddleLeft;
         status.Items.Add(_statusHint);
         Controls.Add(status);
     }
@@ -1074,6 +1156,8 @@ public sealed class MainForm : Form
         var panel = MakePanel("设备（勾选要安装的目标）", withButton: true);
         SetupDeviceList();
         _deviceList.Margin = new Padding(0);
+        _deviceEmptyHint.Margin = new Padding(0);
+        panel.Controls.Add(_deviceEmptyHint, 0, 1);
         panel.Controls.Add(_deviceList, 0, 1);
 
         var actionRow = new TableLayoutPanel
@@ -1108,6 +1192,8 @@ public sealed class MainForm : Form
         var panel = MakePanel("APK 仓库", withButton: true);
         SetupApkList();
         _apkList.Margin = new Padding(0);
+        _apkEmptyHint.Margin = new Padding(0);
+        panel.Controls.Add(_apkEmptyHint, 0, 1);
         panel.Controls.Add(_apkList, 0, 1);
 
         _chkRecursive.Text = "扫描子目录";
@@ -1155,18 +1241,10 @@ public sealed class MainForm : Form
     private TableLayoutPanel BuildTaskPanel()
     {
         var panel = MakePanel("任务控制");
-        var inner = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 1,
-            Margin = new Padding(0),
-            AutoScroll = true,
-        };
-        inner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        inner.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-        SetupTaskPanel(inner);
-        panel.Controls.Add(inner, 0, 1);
+        // 真正的滚动容器：内容用 AutoSize+Dock=Top 的表布局，窄/矮窗口下可滚动而不裁切
+        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = new Padding(0) };
+        SetupTaskPanel(scroll);
+        panel.Controls.Add(scroll, 0, 1);
         return panel;
     }
 
@@ -1399,6 +1477,7 @@ public sealed class MainForm : Form
         {
             _deviceList.EndUpdate();
         }
+        UpdateEmptyStates();
         SetStatus($"已隐藏 {serials.Count} 台设备（不卸载、不断开；右键可恢复已隐藏设备）");
         LogLine($"已从设备列表删除（隐藏）{serials.Count} 台设备：{string.Join(", ", serials)}", Color.Green);
     }
@@ -1443,14 +1522,20 @@ public sealed class MainForm : Form
             ApplyApkSort();
         };
 
-        // 支持把资源管理器里的 .apk 直接拖进仓库：只记录路径，不移动文件
-        _apkList.AllowDrop = true;
-        _apkList.DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true
-            ? DragDropEffects.Copy : DragDropEffects.None;
-        _apkList.DragDrop += (_, e) =>
+        // 支持把资源管理器里的 .apk 直接拖进仓库：只记录路径，不移动文件。
+        // 空状态引导 Label 覆盖在列表上时也要能接收拖放，否则首次入库会「拖不进去」。
+        void WireDrop(Control c)
         {
-            if (e.Data?.GetData(DataFormats.FileDrop) is string[] drops) AddDroppedApks(drops);
-        };
+            c.AllowDrop = true;
+            c.DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true
+                ? DragDropEffects.Copy : DragDropEffects.None;
+            c.DragDrop += (_, e) =>
+            {
+                if (e.Data?.GetData(DataFormats.FileDrop) is string[] drops) AddDroppedApks(drops);
+            };
+        }
+        WireDrop(_apkList);
+        WireDrop(_apkEmptyHint);
 
         // ListView 右键默认不会选中光标下的条目，这里补上，避免菜单操作到之前的选中项
         _apkList.MouseDown += (_, e) =>
@@ -1698,21 +1783,52 @@ public sealed class MainForm : Form
 
     private void SetupTaskPanel(Panel parent)
     {
-        var inner = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12) };
+        // 全部用表布局行：绝对 Left/Top/Width 在窄窗口或高缩放下会把「回滚」按钮与说明文字裁掉。
+        // AutoSize + Dock=Top 让内容高度随行撑开，超出时由外层 Panel 的 AutoScroll 接管。
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 10,
+            Padding = new Padding(12),
+            Margin = new Padding(0),
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        for (var i = 0; i < grid.RowCount; i++)
+            grid.RowStyles.Add(new RowStyle(SizeType.Absolute, i is 7 ? 40F : i is 8 or 9 ? 40F : i is 6 ? 34F : i is 0 ? 28F : 26F));
 
-        var y = 10;
-        inner.Controls.Add(new Label { Text = "选项", Left = 10, Top = y, Font = new Font(Control.DefaultFont, FontStyle.Bold) });
-        y += 28;
-        _chkForce.Text = "强制重装（同版本也装）";
-        _chkForce.Left = 20; _chkForce.Top = y; _chkForce.AutoSize = true; inner.Controls.Add(_chkForce); y += 24;
-        _chkNoVer.Text = "跳过版本检测（全部重装）";
-        _chkNoVer.Left = 20; _chkNoVer.Top = y; _chkNoVer.AutoSize = true; inner.Controls.Add(_chkNoVer); y += 24;
-        _chkDry.Text = "干跑（只预览，不真装）";
-        _chkDry.Left = 20; _chkDry.Top = y; _chkDry.AutoSize = true; inner.Controls.Add(_chkDry); y += 24;
-        _chkLaunch.Text = "装完自动启动 App";
-        _chkLaunch.Left = 20; _chkLaunch.Top = y; _chkLaunch.AutoSize = true; inner.Controls.Add(_chkLaunch); y += 24;
-        _chkWatching.Text = "监听模式（插上设备自动装）";
-        _chkWatching.Left = 20; _chkWatching.Top = y; _chkWatching.AutoSize = true;
+        void AddAt(Control c, int row) => grid.Controls.Add(c, 0, row);
+        Label MakeNote(string text, Color color) => new()
+        {
+            Text = text, Dock = DockStyle.Fill, AutoSize = false,
+            TextAlign = ContentAlignment.MiddleLeft, ForeColor = color,
+        };
+        void StyleCheck(CheckBox chk, string text)
+        {
+            chk.Text = text;
+            chk.AutoSize = true;
+            chk.Dock = DockStyle.None;
+            chk.Anchor = AnchorStyles.Left;
+            chk.Margin = new Padding(12, 0, 0, 0);
+        }
+
+        AddAt(new Label
+        {
+            Text = "选项", Dock = DockStyle.Fill, AutoSize = false,
+            Font = new Font(Control.DefaultFont, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft,
+        }, 0);
+
+        StyleCheck(_chkForce, "强制重装（同版本也装）");
+        AddAt(_chkForce, 1);
+        StyleCheck(_chkNoVer, "跳过版本检测（全部重装）");
+        AddAt(_chkNoVer, 2);
+        StyleCheck(_chkDry, "干跑（只预览，不真装）");
+        AddAt(_chkDry, 3);
+        StyleCheck(_chkLaunch, "装完自动启动 App");
+        AddAt(_chkLaunch, 4);
+        StyleCheck(_chkWatching, "监听模式（插上设备自动装）");
         _chkWatching.CheckedChanged += (_, _) =>
         {
             if (_loadingSettings) return;
@@ -1723,38 +1839,73 @@ public sealed class MainForm : Form
             if (!_chkWatching.Checked)
                 LogLine("自动更新：监听模式已关闭", Color.DimGray);
         };
-        inner.Controls.Add(_chkWatching); y += 30;
+        AddAt(_chkWatching, 5);
 
-        inner.Controls.Add(new Label { Text = "并发数:", Left = 20, Top = y + 3, AutoSize = true });
-        _jobs.Left = 90; _jobs.Top = y; _jobs.Width = 80; _jobs.Minimum = 1; _jobs.Maximum = 16; _jobs.Value = Math.Max(1, _settings.Jobs);
-        inner.Controls.Add(_jobs);
-        y += 44;
+        var jobsRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0),
+        };
+        jobsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 80F));
+        jobsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        jobsRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        jobsRow.Controls.Add(new Label
+        {
+            Text = "并发数:", Dock = DockStyle.Fill, AutoSize = false,
+            TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0),
+        }, 0, 0);
+        _jobs.Minimum = 1; _jobs.Maximum = 16; _jobs.Width = 80;
+        _jobs.Value = Math.Max(1, _settings.Jobs);
+        _jobs.Anchor = AnchorStyles.Left;
+        _jobs.Margin = new Padding(0);
+        jobsRow.Controls.Add(_jobs, 1, 0);
+        AddAt(jobsRow, 6);
+
+        // 三个按钮等分整行，宽度随面板伸缩；不再靠 x=20/150/240 的固定坐标
+        var buttonRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0),
+        };
+        // 「回滚（先卸载）」文字最长，给足份额，最小窗口(980)下也不会被裁
+        buttonRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32F));
+        buttonRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20F));
+        buttonRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48F));
+        buttonRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
         _btnStart.Text = "开始安装";
-        _btnStart.Left = 20; _btnStart.Top = y; _btnStart.Width = 120; _btnStart.Height = 36;
+        _btnStart.Dock = DockStyle.Fill;
+        _btnStart.Margin = new Padding(0, 0, 4, 0);
         _btnStart.BackColor = Color.FromArgb(0, 120, 215);
         _btnStart.ForeColor = Color.White;
         _btnStart.FlatStyle = FlatStyle.Flat;
         _btnStart.Click += async (_, _) => await StartInstallAsync();
-        inner.Controls.Add(_btnStart);
+        buttonRow.Controls.Add(_btnStart, 0, 0);
 
         _btnCancel.Text = "取消";
-        _btnCancel.Left = 150; _btnCancel.Top = y; _btnCancel.Width = 80; _btnCancel.Height = 36;
+        _btnCancel.Dock = DockStyle.Fill;
+        _btnCancel.Margin = new Padding(0, 0, 4, 0);
         _btnCancel.Enabled = false;
-        _btnCancel.Click += (_, _) => _cts?.Cancel();
-        inner.Controls.Add(_btnCancel);
+        _btnCancel.Click += (_, _) =>
+        {
+            if (_cts == null || _cancelling) return;
+            _cancelling = true;
+            _btnCancel.Enabled = false;
+            SetStatus("正在取消…（等待当前设备上的 adb 命令结束）");
+            _cts.Cancel();
+        };
+        buttonRow.Controls.Add(_btnCancel, 1, 0);
 
         _btnRollback.Text = "回滚（先卸载）";
-        _btnRollback.Left = 240; _btnRollback.Top = y; _btnRollback.Width = 120; _btnRollback.Height = 36;
+        _btnRollback.Dock = DockStyle.Fill;
+        _btnRollback.Margin = new Padding(0);
         _btnRollback.Click += async (_, _) => await RollbackAsync();
-        inner.Controls.Add(_btnRollback);
-        y += 56;
+        buttonRow.Controls.Add(_btnRollback, 2, 0);
+        AddAt(buttonRow, 7);
 
-        inner.Controls.Add(new Label { Text = "回滚说明：回滚会把目标包先卸载再装旧版，应用数据会丢失。", Left = 20, Top = y, AutoSize = true, ForeColor = Color.DarkRed });
-        y += 34;
-        inner.Controls.Add(new Label { Text = "签名一致：覆盖安装要求新旧包签名相同，否则会失败。", Left = 20, Top = y, AutoSize = true, ForeColor = Color.DimGray });
+        // AutoSize=false 的说明文字会自动换行，长句不再被固定宽度裁掉
+        AddAt(MakeNote("回滚说明：回滚会把目标包先卸载再装旧版，应用数据会丢失。", Color.DarkRed), 8);
+        AddAt(MakeNote("签名一致：覆盖安装要求新旧包签名相同，否则会失败。", Color.DimGray), 9);
 
-        parent.Controls.Add(inner);
+        parent.Controls.Add(grid);
     }
 
     private void SetupLogTab()
@@ -1926,13 +2077,22 @@ public sealed class MainForm : Form
         catch (Exception ex) { LogLine("保存设置失败: " + ex.Message, Color.Red); }
     }
 
-    private void RefreshDevices()
+    /// <summary>
+    /// 全量刷新设备列表。adb devices 与硬件序列号探测全部 await（不再 GetAwaiter().GetResult()），
+    /// 几十台设备或某台超时时界面也不会冻结；同一时刻只允许一次刷新。
+    /// </summary>
+    private async void RefreshDevices()
     {
+        if (_refreshingDevices || IsDisposed) return;
+        _refreshingDevices = true;
+        UpdateBusyControls();
         try
         {
-            var devices = _adb.ListDevicesAsync().GetAwaiter().GetResult();
+            var devices = await _adb.ListDevicesAsync().ConfigureAwait(true);
+            if (IsDisposed) return;
             FillNetworkProps(devices);
-            devices = DeduplicateTransportsAsync(devices).GetAwaiter().GetResult();
+            devices = await DeduplicateTransportsAsync(devices).ConfigureAwait(true);
+            if (IsDisposed) return;
             // 已删除（隐藏）的设备刷新后仍不显示，可在右键菜单恢复
             var ignored = new HashSet<string>(_settings.IgnoredDeviceSerials, StringComparer.Ordinal);
             var visible = devices.Where(d => !ignored.Contains(d.Serial)).ToList();
@@ -1947,6 +2107,7 @@ public sealed class MainForm : Form
             {
                 _deviceList.EndUpdate();
             }
+            UpdateEmptyStates();
             ReportUnauthorized(visible);
             var unauthorized = visible.Count(d => d.State == "unauthorized");
             SetStatus($"设备刷新完成：{visible.Count(d => d.IsOnline)} 台在线 / {visible.Count} 台已连接" +
@@ -1960,6 +2121,11 @@ public sealed class MainForm : Form
         {
             LogLine("设备刷新失败: " + ex.Message, Color.Red);
             SetStatus("设备刷新失败");
+        }
+        finally
+        {
+            _refreshingDevices = false;
+            if (!IsDisposed) UpdateBusyControls();
         }
     }
 
@@ -2136,6 +2302,7 @@ public sealed class MainForm : Form
             _apkList.EndUpdate();
         }
         ApplyApkSort();
+        UpdateEmptyStates();
     }
 
     private static ListViewItem CreateApkItem(ApkInfo apk)
@@ -2173,6 +2340,7 @@ public sealed class MainForm : Form
             _apkList.EndUpdate();
         }
         _apks = _repo.Entries.Select(e => e.ToApkInfo()).ToList();
+        UpdateEmptyStates();
     }
 
     private void SaveRepositoryQuietly()
@@ -2276,7 +2444,12 @@ public sealed class MainForm : Form
         };
 
         _cts = new CancellationTokenSource();
+        var total = devices.Count * apks.Count;
+        var done = 0;
+        _cancelling = false;
         SetBusy(true);
+        SetStatus($"正在安装：{devices.Count} 台设备 × {apks.Count} 个 APK");
+        ShowInstallProgress(0, total);
         _tabs.SelectedIndex = 0;
         if (options.DryRun) LogLine("=== 干跑模式：只预览，不真正安装 ===", Color.Cyan);
         if (downgrade) LogLine($"=== 回滚模式：先卸载 {pkg}（数据丢失） ===", Color.OrangeRed);
@@ -2293,6 +2466,8 @@ public sealed class MainForm : Form
                 _ => Color.Black,
             };
             LogLine($"{r.Serial}  {r.ApkName}  {r.Message}", color);
+            done++;
+            ShowInstallProgress(done, total);
         });
 
         try
@@ -2307,7 +2482,7 @@ public sealed class MainForm : Form
         catch (OperationCanceledException)
         {
             LogLine("已取消", Color.OrangeRed);
-            SetStatus("已取消");
+            SetStatus($"已取消（完成 {done}/{total}）");
         }
         catch (Exception ex)
         {
@@ -2319,7 +2494,9 @@ public sealed class MainForm : Form
             var cts = _cts;
             _cts = null;
             cts?.Dispose();
+            _cancelling = false;
             SetBusy(false);
+            HideInstallProgress();
             if (_repoRescanPending && !IsDisposed)
             {
                 _repoRescanPending = false;
@@ -2384,6 +2561,26 @@ public sealed class MainForm : Form
         _statusLabel.Text = text;
     }
 
+    /// <summary>状态栏显示「已完成 N / 共 M」与连续进度条，任务结束时复位。</summary>
+    private void ShowInstallProgress(int done, int total)
+    {
+        if (InvokeRequired) { BeginInvoke(new Action(() => ShowInstallProgress(done, total))); return; }
+        _progressLabel.Visible = true;
+        _statusProgress.Visible = true;
+        _statusProgress.Maximum = Math.Max(1, total);
+        _statusProgress.Value = Math.Min(Math.Max(0, done), _statusProgress.Maximum);
+        _progressLabel.Text = $"进度 {done}/{total}";
+    }
+
+    private void HideInstallProgress()
+    {
+        if (InvokeRequired) { BeginInvoke(new Action(HideInstallProgress)); return; }
+        _progressLabel.Visible = false;
+        _progressLabel.Text = "";
+        _statusProgress.Visible = false;
+        _statusProgress.Value = 0;
+    }
+
     /// <summary>手动安装任务的忙状态；与仓库后台解析忙状态一起决定控件可用性。</summary>
     private void SetBusy(bool busy)
     {
@@ -2413,13 +2610,14 @@ public sealed class MainForm : Form
     {
         var busy = _manualBusy || _repoBusy || _taskBusy.IsBusy;
         _btnStart.Enabled = !busy;
-        _btnCancel.Enabled = _manualBusy;
+        _btnCancel.Enabled = _manualBusy && !_cancelling;
         _btnRollback.Enabled = !busy;
-        _btnRefresh.Enabled = !busy;
+        _btnRefresh.Enabled = !busy && !_refreshingDevices;
         _btnNetwork.Enabled = !busy;
         _btnScan.Enabled = !busy;
         _btnRescan.Enabled = !busy;
         _apkList.AllowDrop = !busy;
+        _apkEmptyHint.AllowDrop = !busy;
         _apkList.Enabled = !_repoBusy;
         UpdateVersionButtons();
         UseWaitCursor = busy;

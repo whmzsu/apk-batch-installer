@@ -40,7 +40,7 @@ M1.1 / 1.2 在此骨架上增加的服务（均不反向依赖 UI）：
 
 2. **设备状态用定时轮询**。沿用脚本 `--watch` 的思路：每 3 秒扫一次 `adb devices`，对比 serial 集合算出"新增 / 拔出"。Android USB 插拔没有轻量事件 API，轮询最稳。
 
-3. **长任务全异步**。`adb install` 和 `aapt dump badging` 都可能卡住，放进后台任务 + 超时保护，UI 通过事件更新进度条和日志。并发数用信号量控制（对应脚本的 `-j`）。
+3. **长任务全异步**。`adb install` 和 `aapt dump badging` 都可能卡住，放进后台任务 + 超时保护，UI 通过事件更新进度条和日志。并发数用信号量控制（对应脚本的 `-j`）。1.5.1 起 `RefreshDevices` 与硬件序列号探测同样全异步 + 4 并发限流，UI 线程不再 `GetAwaiter().GetResult()`；状态栏以「进度 N/Total + 连续进度条」承接逐条 `InstallResult`，告警独立成可点击标签。
 
 ## 数据模型
 

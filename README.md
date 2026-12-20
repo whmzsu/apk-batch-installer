@@ -32,6 +32,7 @@
 - **设备面板底部** ——「刷新设备」与「网络设备...」按钮（三个选项卡：手动添加 / USB 初始化、Android 11+ 配对 / mDNS、局域网扫描；下方是已保存无线设备列表）
 - **底部** —— 日志 / 统计 / 历史 / 版本看板
 - **顶部** —— APK 目录多行输入框、「添加目录...」「刷新仓库」「设置」
+- **状态栏** —— 左侧操作结果，安装时显示「进度 N/Total」与进度条，中间为独立告警（未授权设备、找不到 adb/aapt 时可点开设置），右侧为自动更新 / 仓库 / 无线设备概要；设备或仓库为空时列表区会显示「下一步做什么」的引导
 - 设备列表右键菜单还提供「添加/管理网络设备（IP + 端口）...」
 
 ## 环境要求
@@ -265,10 +266,10 @@ dotnet publish src/ApkInstaller/ApkInstaller.csproj -c Release -o publish
 
 ```bash
 git push origin master
-git tag v1.5.0 && git push origin v1.5.0   # 触发线上发版
+git tag v1.5.1 && git push origin v1.5.1   # 触发线上发版
 ```
 
-也可以在 Actions → Release → Run workflow 里填 `1.5.0`，工作流自动建 `v1.5.0` 标签并发版。版本号经 `-p:Version` 写进 exe 的 ProductVersion；`contents: write` 用仓库自带的 `GITHUB_TOKEN`，无需额外密钥。详见 [.github/workflows/README.md](.github/workflows/README.md)。
+也可以在 Actions → Release → Run workflow 里填 `1.5.1`，工作流自动建 `v1.5.1` 标签并发版。版本号经 `-p:Version` 写进 exe 的 ProductVersion；`contents: write` 用仓库自带的 `GITHUB_TOKEN`，无需额外密钥。详见 [.github/workflows/README.md](.github/workflows/README.md)。
 
 ## 路线图
 
@@ -283,6 +284,7 @@ git tag v1.5.0 && git push origin v1.5.0   # 触发线上发版
 | 1.4.1 可靠性修复 | 自动更新的跳过不写历史、CSV 换行转义、历史页尾部读取（最近 2000 条） | ✅ 已实现 |
 | 1.4.2 UI 修复 | 高缩放下「扫描子目录」文字裁切 | ✅ 已实现 |
 | 1.5.0 设备标注 | 别名（自动取 adb 型号）/ 分组 / 标签、按分组勾选、硬件序列号跟随 | ✅ 已实现 |
+| 1.5.1 UI/UE 修复 | 设备刷新异步化、设置页按钮常驻、空状态引导、状态栏告警拆分、安装进度、任务面板自适应 | ✅ 已实现 |
 | M2 运维增强（剩余） | 批量卸载 / 清数据 / 强停、批量 Shell、设备信息面板、签名校验 | 后续 |
 | M3 诊断可视化 | logcat、截图 / 投屏、审计日志（失败诊断已以轻量方式落地） | 后续 |
 | M4 规模化与集成 | 托盘常驻、多配置档案、REST API、远程中继 | 可选 |
