@@ -15,6 +15,7 @@ public sealed class SettingsForm : Form
     private readonly TextBox _aaptPath = new();
     private readonly TextBox _historyPath = new();
     private readonly NumericUpDown _jobs = new();
+    private readonly CheckBox _chkRecursive = new();
     private readonly CheckBox _chkForce = new();
     private readonly CheckBox _chkNoVer = new();
     private readonly CheckBox _chkDry = new();
@@ -44,7 +45,7 @@ public sealed class SettingsForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 3,
-            RowCount = 13,
+            RowCount = 14,
             Padding = new Padding(12),
             AutoScroll = true,
         };
@@ -55,8 +56,8 @@ public sealed class SettingsForm : Form
         root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         for (var i = 0; i < root.RowCount; i++)
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
-        root.RowStyles[11].Height = 110F; // 当前解析可能包含长路径，需要足够高度 + 自动换行
-        root.RowStyles[12].Height = 44F;
+        root.RowStyles[12].Height = 110F; // 当前解析可能包含长路径，需要足够高度 + 自动换行
+        root.RowStyles[13].Height = 44F;
 
         AddRow(root, 0, "adb.exe 路径:", _adbPath,
             MakeButton("浏览...", (_, _) => BrowseFile(_adbPath, "adb.exe|adb.exe|可执行文件 (*.exe)|*.exe|所有文件|*.*")));
@@ -78,14 +79,16 @@ public sealed class SettingsForm : Form
         AddRow(root, 5, "默认并发数:", _jobs, null);
 
         AddRow(root, 6, "默认选项", new Panel(), null);
+        _chkRecursive.Text = "扫描 APK 目录的子目录";
         _chkForce.Text = "强制重装（同版本也装）";
         _chkNoVer.Text = "跳过版本检测（全部重装）";
         _chkDry.Text = "干跑（只预览，不真装）";
         _chkLaunch.Text = "装完自动启动 App";
-        AddRow(root, 7, "", _chkForce, null);
-        AddRow(root, 8, "", _chkNoVer, null);
-        AddRow(root, 9, "", _chkDry, null);
-        AddRow(root, 10, "", _chkLaunch, null);
+        AddRow(root, 7, "", _chkRecursive, null);
+        AddRow(root, 8, "", _chkForce, null);
+        AddRow(root, 9, "", _chkNoVer, null);
+        AddRow(root, 10, "", _chkDry, null);
+        AddRow(root, 11, "", _chkLaunch, null);
 
         // 用只读多行 TextBox 而非 Label：Label 在 AutoSize=false 时超长文本会被裁掉，
         // TextBox 支持自动换行，长路径能完整显示。
@@ -96,7 +99,7 @@ public sealed class SettingsForm : Form
         _resolved.BackColor = SystemColors.Control;
         _resolved.ForeColor = Color.DimGray;
         _resolved.ScrollBars = ScrollBars.Vertical;
-        AddRow(root, 11, "当前解析:", _resolved, null);
+        AddRow(root, 12, "当前解析:", _resolved, null);
 
         _btnOk.Text = "确定";
         _btnOk.Width = 88;
@@ -115,7 +118,7 @@ public sealed class SettingsForm : Form
         buttons.Controls.Add(_btnOk);
         buttons.Controls.Add(_btnCancel);
         buttonHost.Controls.Add(buttons);
-        AddRow(root, 12, "", buttonHost, null);
+        AddRow(root, 13, "", buttonHost, null);
 
         AcceptButton = _btnOk;
         CancelButton = _btnCancel;
@@ -132,6 +135,7 @@ public sealed class SettingsForm : Form
         _aaptPath.Text = Settings.AaptPath;
         _historyPath.Text = Settings.HistoryFile;
         _jobs.Value = Math.Max(_jobs.Minimum, Math.Min(_jobs.Maximum, Settings.Jobs));
+        _chkRecursive.Checked = Settings.ScanSubdirectories;
         _chkForce.Checked = Settings.ForceReinstall;
         _chkNoVer.Checked = Settings.SkipVersionCheck;
         _chkDry.Checked = Settings.DryRun;
@@ -258,6 +262,7 @@ public sealed class SettingsForm : Form
         Settings.AaptPath = aapt;
         Settings.HistoryFile = history;
         Settings.Jobs = (int)_jobs.Value;
+        Settings.ScanSubdirectories = _chkRecursive.Checked;
         Settings.ForceReinstall = _chkForce.Checked;
         Settings.SkipVersionCheck = _chkNoVer.Checked;
         Settings.DryRun = _chkDry.Checked;

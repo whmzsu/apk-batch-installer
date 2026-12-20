@@ -10,6 +10,7 @@
 - WinForms 主界面：设备列表 / APK 仓库 / 任务控制 / 日志-统计-历史 Tab / 回滚
 - 设置对话框「设置」：集中管理 adb/aapt 路径、历史文件、默认并发数与默认选项；支持浏览选文件、恢复自动探测、检测工具可用性；保存后写回 exe 同目录 appsettings.json 并立即生效
 - APK 仓库支持鼠标拖拽：从资源管理器拖入 .apk 文件或文件夹，只记录路径不移动文件；路径写入 `appsettings.json` 的 `ExtraApkPaths`，重启后保留；右键菜单可移除选中项或清空额外添加。安装按勾选 APK 的 Path 走，拖入的包与目录扫描的包行为一致
+- 「扫描子目录」勾选框：APK 仓库按钮行可切换递归扫描，影响目录扫描和拖入文件夹；状态存 `ScanSubdirectories`，设置页同步提供默认值；扫描源 `LocalDirectoryApkSource` 增加 `recursive` 参数
 - 单元测试：统计聚合、CSV 读写、配置保存与克隆
 - 归档初版 Bash 脚本与样例历史数据
 

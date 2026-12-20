@@ -29,6 +29,7 @@ public sealed class MainForm : Form
     private readonly Button _btnCancel = new();
     private readonly Button _btnRollback = new();
     private readonly NumericUpDown _jobs = new();
+    private readonly CheckBox _chkRecursive = new();
     private readonly CheckBox _chkForce = new();
     private readonly CheckBox _chkNoVer = new();
     private readonly CheckBox _chkDry = new();
@@ -36,6 +37,7 @@ public sealed class MainForm : Form
     private readonly TextBox _dirBox = new();
     private readonly TabControl _tabs = new();
 
+    private bool _loadingSettings;
     private CancellationTokenSource? _cts;
     private IReadOnlyList<ApkInfo> _apks = Array.Empty<ApkInfo>();
     private string _apkDir = null!;
@@ -66,6 +68,19 @@ public sealed class MainForm : Form
     /// <summary>把配置应用到服务与控制，保存设置后调用以立即生效。</summary>
     private void ApplySettings(AppSettings settings, bool refresh = true)
     {
+        _loadingSettings = true;
+        try
+        {
+            ApplySettingsCore(settings, refresh);
+        }
+        finally
+        {
+            _loadingSettings = false;
+        }
+    }
+
+    private void ApplySettingsCore(AppSettings settings, bool refresh)
+    {
         _settings = settings;
         _adb = new AdbClient(settings.ResolvedAdbPath);
         _parser = new ApkParser(settings.ResolvedAaptPath);
@@ -74,6 +89,7 @@ public sealed class MainForm : Form
 
         _dirBox.Text = _apkDir;
         _jobs.Value = Math.Max(_jobs.Minimum, Math.Min(_jobs.Maximum, settings.Jobs));
+        _chkRecursive.Checked = settings.ScanSubdirectories;
         _chkForce.Checked = settings.ForceReinstall;
         _chkNoVer.Checked = settings.SkipVersionCheck;
         _chkDry.Checked = settings.DryRun;
@@ -259,11 +275,36 @@ public sealed class MainForm : Form
         _apkList.Margin = new Padding(0);
         panel.Controls.Add(_apkList, 0, 1);
 
+        // 按钮行：勾选框 + 扫描按钮，同一行统一高度
+        var actionRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0),
+        };
+        actionRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        actionRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        actionRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        _chkRecursive.Text = "扫描子目录";
+        _chkRecursive.Dock = DockStyle.Fill;
+        _chkRecursive.Margin = new Padding(0, 0, 8, 0);
+        _chkRecursive.CheckedChanged += (_, _) =>
+        {
+            if (_loadingSettings) return;
+            _settings.Save();
+            ScanApks();
+        };
+        actionRow.Controls.Add(_chkRecursive, 0, 0);
+
         _btnScan.Text = "扫描目录";
         _btnScan.Dock = DockStyle.Fill;
         _btnScan.Margin = new Padding(0);
         _btnScan.Click += (_, _) => ScanApks();
-        panel.Controls.Add(_btnScan, 0, 2);
+        actionRow.Controls.Add(_btnScan, 1, 0);
+
+        panel.Controls.Add(actionRow, 0, 2);
         return panel;
     }
 
@@ -334,7 +375,8 @@ public sealed class MainForm : Form
         {
             IEnumerable<string> files;
             if (Directory.Exists(drop))
-                files = Directory.EnumerateFiles(drop, "*.apk", SearchOption.TopDirectoryOnly);
+                files = Directory.EnumerateFiles(drop, "*.apk",
+                    _chkRecursive.Checked ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly);
             else if (File.Exists(drop) && drop.EndsWith(".apk", StringComparison.OrdinalIgnoreCase))
                 files = new[] { drop };
             else
@@ -515,7 +557,7 @@ public sealed class MainForm : Form
     {
         try
         {
-            var source = new LocalDirectoryApkSource(_apkDir);
+            var source = new LocalDirectoryApkSource(_apkDir, _chkRecursive.Checked);
             var paths = source.ListApksAsync().GetAwaiter().GetResult().ToList();
             // 合并拖拽进来的额外路径（文件可能已被删除，扫描时自动忽略）
             foreach (var extra in _settings.ExtraApkPaths)

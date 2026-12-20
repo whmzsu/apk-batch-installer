@@ -15,6 +15,9 @@ public sealed class AppSettings
     public string AaptPath { get; set; } = "";
     public string ApkDirectory { get; set; } = "apks";
 
+    /// <summary>是否递归扫描 APK 目录的子目录。</summary>
+    public bool ScanSubdirectories { get; set; }
+
     /// <summary>拖拽进仓库的额外 APK 路径（不移动文件，仅记录路径）。</summary>
     public List<string> ExtraApkPaths { get; set; } = new();
 
