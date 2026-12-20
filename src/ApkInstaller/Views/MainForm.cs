@@ -51,7 +51,9 @@ public sealed class MainForm : Form
         Height = 760;
         MinimumSize = new Size(980, 620);
         StartPosition = FormStartPosition.CenterScreen;
-        Font = new Font("Microsoft YaHei UI", 9F);
+        // 让控件位置/尺寸/列宽随系统 DPI 缩放；字体继承系统默认（中文 Windows 为微软雅黑），
+        // 避免硬编码字号在高缩放下显得过小。配合 Program.cs 的 PerMonitorV2。
+        AutoScaleMode = AutoScaleMode.Dpi;
 
         BuildUi();
         _dirBox.Text = _apkDir;
@@ -128,7 +130,7 @@ public sealed class MainForm : Form
     {
         var panel = new Panel { Dock = width > 0 ? DockStyle.Left : DockStyle.Fill, Padding = new Padding(0, 22, 0, 0) };
         if (width > 0) panel.Width = width;
-        var header = new Label { Text = title, Dock = DockStyle.Top, Height = 22, Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold) };
+        var header = new Label { Text = title, Dock = DockStyle.Top, Height = 22, Font = new Font(Control.DefaultFont, FontStyle.Bold) };
         panel.Controls.Add(header);
         return panel;
     }
@@ -163,7 +165,7 @@ public sealed class MainForm : Form
         var inner = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12) };
 
         var y = 10;
-        inner.Controls.Add(new Label { Text = "选项", Left = 10, Top = y, Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold) });
+        inner.Controls.Add(new Label { Text = "选项", Left = 10, Top = y, Font = new Font(Control.DefaultFont, FontStyle.Bold) });
         y += 28;
         _chkForce.Text = "强制重装（同版本也装）";
         _chkForce.Left = 20; _chkForce.Top = y; _chkForce.AutoSize = true; inner.Controls.Add(_chkForce); y += 24;
@@ -211,7 +213,8 @@ public sealed class MainForm : Form
         _log.Dock = DockStyle.Fill;
         _log.ReadOnly = true;
         _log.BackColor = Color.White;
-        _log.Font = new Font("Consolas", 9F);
+        // 字体族保持等宽（日志对齐），字号跟随系统默认，避免高缩放下偏小
+        _log.Font = new Font("Consolas", Control.DefaultFont.SizeInPoints);
         var page = new TabPage("日志") { Controls = { _log } };
         _tabs.TabPages.Add(page);
     }

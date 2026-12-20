@@ -8,6 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>ApkInstaller</RootNamespace>
     <AssemblyName>ApkInstaller</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <Version>1.0.0</Version>
     <Authors>ApkInstaller</Authors>
     <Description>Windows 原生 GUI，通过 USB ADB 批量安装 APK 到多台安卓设备</Description>
