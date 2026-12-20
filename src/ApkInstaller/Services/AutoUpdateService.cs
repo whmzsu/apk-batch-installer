@@ -1,0 +1,312 @@
+using ApkInstaller.Models;
+
+namespace ApkInstaller.Services;
+
+/// <summary>
+/// M1.1 自动更新引擎：
+/// <list type="bullet">
+/// <item>监听模式：轮询 adb，发现新在线设备后等防抖时间（等授权/系统就绪），仍在线则自动检查更新；设备拔掉重插会再次触发。</item>
+/// <item>定时窗口：每隔 N 分钟对所有在线（且未隐藏）设备检查一次更新。</item>
+/// <item>灰度发布：超过 N 台时先推 N 台，灰度批无失败才继续推送剩余设备，有失败立即拦截。</item>
+/// <item>复用 <see cref="InstallService"/>：同版本默认跳过、失败不阻塞其他设备、写历史。</item>
+/// </list>
+/// 手动安装任务进行中时自动更新会让路（下一轮询再试），两者不会并发抢占设备。
+/// </summary>
+public sealed class AutoUpdateService : IDisposable
+{
+    private readonly Func<AutoUpdateContext> _contextProvider;
+    private readonly Func<bool> _isManualBusy;
+    private readonly Func<DateTime> _clock;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    private readonly HashSet<string> _knownOnline = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> _pendingSince = new(StringComparer.Ordinal);
+    private DateTime? _lastScheduleRun;
+
+    private CancellationTokenSource? _cts;
+    private Task? _loop;
+
+    public AutoUpdateService(
+        Func<AutoUpdateContext> contextProvider,
+        Func<bool> isManualBusy,
+        Func<DateTime>? clock = null)
+    {
+        _contextProvider = contextProvider;
+        _isManualBusy = isManualBusy;
+        _clock = clock ?? (() => DateTime.Now);
+    }
+
+    /// <summary>日志消息（可能在后台线程触发）。</summary>
+    public event Action<AutoUpdateLogLevel, string>? Log;
+
+    /// <summary>逐条安装结果（可能在后台线程触发）。</summary>
+    public event Action<InstallResult>? ResultReported;
+
+    /// <summary>发现新接入的在线设备（防抖等待期间触发，可能在后台线程触发）。</summary>
+    public event Action<DeviceInfo>? DeviceDetected;
+
+    /// <summary>一轮自动更新推送完成。</summary>
+    public event Action<AutoUpdateRunResult>? RunCompleted;
+
+    public bool IsRunning => _loop is { IsCompleted: false };
+
+    /// <summary>启动后台轮询循环（重复调用无副作用）。是否真正执行由每轮上下文里的开关决定。</summary>
+    public void Start()
+    {
+        if (_loop != null) return;
+        _cts = new CancellationTokenSource();
+        _loop = Task.Run(() => LoopAsync(_cts.Token));
+    }
+
+    /// <summary>停止后台循环。</summary>
+    public void Stop()
+    {
+        try { _cts?.Cancel(); }
+        catch (ObjectDisposedException) { /* 已释放 */ }
+    }
+
+    public void Dispose()
+    {
+        Stop();
+        _cts?.Dispose();
+        _cts = null;
+        _loop = null;
+        _gate.Dispose();
+    }
+
+    private async Task LoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            AutoUpdateContext? ctx = null;
+            try
+            {
+                ctx = _contextProvider();
+                await PollOnceCoreAsync(ctx, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                EmitLog(AutoUpdateLogLevel.Error, "轮询出错: " + ex.Message);
+            }
+
+            var delay = ctx?.PollInterval ?? TimeSpan.FromSeconds(3);
+            if (delay < TimeSpan.FromMilliseconds(100)) delay = TimeSpan.FromMilliseconds(100);
+            try
+            {
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+    }
+
+    /// <summary>执行一次轮询（循环每秒/每几秒调用；测试可直接按假时钟驱动）。</summary>
+    public async Task PollOnceAsync(CancellationToken ct = default)
+    {
+        var ctx = _contextProvider();
+        await PollOnceCoreAsync(ctx, ct).ConfigureAwait(false);
+    }
+
+    private async Task PollOnceCoreAsync(AutoUpdateContext ctx, CancellationToken ct)
+    {
+        var now = _clock();
+        if (!ctx.WatchEnabled && !ctx.ScheduleEnabled)
+        {
+            _knownOnline.Clear();
+            _pendingSince.Clear();
+            _lastScheduleRun = null;
+            return;
+        }
+
+        var ignored = new HashSet<string>(ctx.IgnoredSerials, StringComparer.Ordinal);
+        var devices = await ctx.Adb.ListDevicesAsync(ct).ConfigureAwait(false);
+        var online = devices.Where(d => d.IsOnline && !ignored.Contains(d.Serial)).ToList();
+        var onlineSerials = new HashSet<string>(online.Select(d => d.Serial), StringComparer.Ordinal);
+
+        var watchDue = new List<DeviceInfo>();
+        if (ctx.WatchEnabled)
+        {
+            // 掉线的设备从已知集合移除，重插时视为新设备再次触发
+            foreach (var gone in _knownOnline.Where(s => !onlineSerials.Contains(s)).ToList())
+                _knownOnline.Remove(gone);
+            foreach (var gone in _pendingSince.Keys.Where(s => !onlineSerials.Contains(s)).ToList())
+                _pendingSince.Remove(gone);
+
+            foreach (var device in online)
+            {
+                if (!_knownOnline.Add(device.Serial)) continue;
+                _pendingSince[device.Serial] = now;
+                DeviceDetected?.Invoke(device);
+                EmitLog(AutoUpdateLogLevel.Info,
+                    $"发现设备 {device.Serial}，等待 {FormatDuration(ctx.Debounce)} 后自动检查更新");
+            }
+
+            watchDue = online
+                .Where(d => _pendingSince.TryGetValue(d.Serial, out var since) && now - since >= ctx.Debounce)
+                .ToList();
+        }
+        else
+        {
+            _knownOnline.Clear();
+            _pendingSince.Clear();
+        }
+
+        var scheduleDue = false;
+        if (ctx.ScheduleEnabled)
+        {
+            _lastScheduleRun ??= now; // 启用后先完整等一个间隔
+            if (now - _lastScheduleRun.Value >= ctx.ScheduleInterval) scheduleDue = true;
+        }
+        else
+        {
+            _lastScheduleRun = null;
+        }
+
+        if (watchDue.Count == 0 && !scheduleDue) return;
+        // 手动安装进行中：不消耗 pending / 定时点，下轮再试
+        if (_isManualBusy()) return;
+        if (!await _gate.WaitAsync(0, ct).ConfigureAwait(false)) return;
+
+        try
+        {
+            var targets = new List<DeviceInfo>();
+            var reasons = new List<string>();
+            if (watchDue.Count > 0)
+            {
+                targets.AddRange(watchDue);
+                reasons.Add("插入设备自动更新");
+                // 本轮已处理：失败不自动重试（避免死循环），重新插拔会再次触发
+                foreach (var device in watchDue) _pendingSince.Remove(device.Serial);
+            }
+
+            if (scheduleDue)
+            {
+                _lastScheduleRun = now;
+                foreach (var device in online)
+                {
+                    if (targets.All(t => !string.Equals(t.Serial, device.Serial, StringComparison.Ordinal)))
+                        targets.Add(device);
+                }
+                reasons.Add($"定时检查（每 {FormatDuration(ctx.ScheduleInterval)}）");
+            }
+
+            if (targets.Count == 0)
+            {
+                EmitLog(AutoUpdateLogLevel.Info, "自动更新：当前没有在线设备");
+                return;
+            }
+
+            await RunTargetsAsync(ctx, targets, string.Join(" + ", reasons), ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// 对指定设备执行一次自动更新推送（含灰度分批逻辑）。测试可直接调用。
+    /// </summary>
+    public async Task<AutoUpdateRunResult> RunTargetsAsync(
+        AutoUpdateContext ctx,
+        IReadOnlyList<DeviceInfo> targets,
+        string reason,
+        CancellationToken ct = default)
+    {
+        var apks = ctx.Apks;
+        if (apks.Count == 0)
+        {
+            EmitLog(AutoUpdateLogLevel.Warn, $"{reason}：APK 仓库里没有可自动更新的 APK（需解析出包名和 versionCode）");
+            var empty = new AutoUpdateRunResult(0, 0, 0, targets.Count, 0, false, reason);
+            RunCompleted?.Invoke(empty);
+            return empty;
+        }
+
+        var source = new ListApkSource(apks.Select(a => a.Path).ToList());
+        var installer = new InstallService(ctx.Adb, ctx.Parser, source, ctx.History);
+        var options = new InstallOptions
+        {
+            Jobs = Math.Max(1, ctx.Jobs),
+            DryRun = ctx.DryRun,
+            LaunchAfterInstall = ctx.LaunchAfterInstall,
+        };
+        var progress = new CallbackProgress<InstallResult>(r => ResultReported?.Invoke(r));
+
+        var canary = Math.Max(0, ctx.CanaryCount);
+        EmitLog(AutoUpdateLogLevel.Info,
+            $"{reason}：{targets.Count} 台设备 × {apks.Count} 个 APK" +
+            (ctx.DryRun ? "（干跑，不真装）" : "") +
+            (canary > 0 && targets.Count > canary ? $"，灰度每批先推 {canary} 台" : ""));
+
+        int ok = 0, skip = 0, fail = 0;
+        var stoppedAtCanary = false;
+
+        if (canary > 0 && targets.Count > canary)
+        {
+            var first = targets.Take(canary).ToList();
+            var rest = targets.Skip(canary).ToList();
+            EmitLog(AutoUpdateLogLevel.Info,
+                $"灰度批（{first.Count} 台）：{string.Join(", ", first.Select(d => d.Serial))}");
+            var s1 = await installer.RunAsync(first, options, progress, ct).ConfigureAwait(false);
+            ok += s1.Ok;
+            skip += s1.Skip;
+            fail += s1.Fail;
+
+            if (s1.Fail > 0)
+            {
+                stoppedAtCanary = true;
+                EmitLog(AutoUpdateLogLevel.Error,
+                    $"灰度批出现 {s1.Fail} 个失败，已停止全量推送（剩余 {rest.Count} 台未推送）");
+            }
+            else
+            {
+                EmitLog(AutoUpdateLogLevel.Ok,
+                    $"灰度批通过（成功 {s1.Ok} / 跳过 {s1.Skip}），继续推送剩余 {rest.Count} 台");
+                var s2 = await installer.RunAsync(rest, options, progress, ct).ConfigureAwait(false);
+                ok += s2.Ok;
+                skip += s2.Skip;
+                fail += s2.Fail;
+            }
+        }
+        else
+        {
+            var summary = await installer.RunAsync(targets, options, progress, ct).ConfigureAwait(false);
+            ok += summary.Ok;
+            skip += summary.Skip;
+            fail += summary.Fail;
+        }
+
+        var result = new AutoUpdateRunResult(ok, skip, fail, targets.Count, apks.Count, stoppedAtCanary, reason);
+        EmitLog(fail > 0 ? AutoUpdateLogLevel.Warn : AutoUpdateLogLevel.Ok,
+            $"自动更新完成：成功 {ok} / 跳过 {skip} / 失败 {fail}" + (stoppedAtCanary ? "（灰度拦截，已停止全量）" : ""));
+        RunCompleted?.Invoke(result);
+        return result;
+    }
+
+    private void EmitLog(AutoUpdateLogLevel level, string message) => Log?.Invoke(level, message);
+
+    private static string FormatDuration(TimeSpan span)
+    {
+        if (span.TotalSeconds < 1) return "0 秒";
+        if (span.TotalSeconds < 60) return $"{span.TotalSeconds:0.#} 秒";
+        if (span.TotalMinutes < 60) return $"{span.TotalMinutes:0.#} 分钟";
+        return $"{span.TotalHours:0.#} 小时";
+    }
+
+    private sealed class CallbackProgress<T> : IProgress<T>
+    {
+        private readonly Action<T> _handler;
+        public CallbackProgress(Action<T> handler) => _handler = handler;
+        public void Report(T value) => _handler(value);
+    }
+}

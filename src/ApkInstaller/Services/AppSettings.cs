@@ -36,11 +36,36 @@ public sealed class AppSettings
 
     public string HistoryFile { get; set; } = "install-history.csv";
     public int Jobs { get; set; } = 1;
+
+    /// <summary>监听模式轮询 adb devices 的间隔（秒）。</summary>
     public int WatchIntervalSeconds { get; set; } = 3;
     public bool ForceReinstall { get; set; }
     public bool SkipVersionCheck { get; set; }
     public bool DryRun { get; set; }
     public bool LaunchAfterInstall { get; set; }
+
+    // ---- 自动更新（M1.1）----
+
+    /// <summary>监听模式：插入/接入设备后经防抖自动检查并更新。</summary>
+    public bool AutoWatchEnabled { get; set; }
+
+    /// <summary>发现新设备后等待多少秒再开始安装（等授权/系统就绪，防抖）。</summary>
+    public int AutoWatchDebounceSeconds { get; set; } = 5;
+
+    /// <summary>定时窗口：每隔 N 分钟对所有在线设备检查一次更新。</summary>
+    public bool AutoScheduleEnabled { get; set; }
+
+    /// <summary>定时检查间隔（分钟）。</summary>
+    public int AutoScheduleMinutes { get; set; } = 30;
+
+    /// <summary>灰度发布：每批先推 N 台，全部无失败才推剩余；0 = 不启用。</summary>
+    public int AutoCanaryCount { get; set; }
+
+    /// <summary>自动更新装完后启动 App（默认关闭，避免每台设备被拉起）。</summary>
+    public bool AutoUpdateLaunch { get; set; }
+
+    /// <summary>自动更新干跑：只记录会装/跳过什么，不真正安装、不写历史。</summary>
+    public bool AutoUpdateDryRun { get; set; }
 
     /// <summary>相对路径统一基于 exe 所在目录解析。</summary>
     public string ResolvePath(string path)
@@ -98,6 +123,14 @@ public sealed class AppSettings
             .Select(s => s.Trim())
             .Distinct(StringComparer.Ordinal)
             .ToList();
+
+        if (WatchIntervalSeconds < 1) WatchIntervalSeconds = 3;
+        if (WatchIntervalSeconds > 3600) WatchIntervalSeconds = 3600;
+        if (AutoWatchDebounceSeconds < 0) AutoWatchDebounceSeconds = 0;
+        if (AutoWatchDebounceSeconds > 600) AutoWatchDebounceSeconds = 600;
+        if (AutoScheduleMinutes < 1) AutoScheduleMinutes = 30;
+        if (AutoScheduleMinutes > 1440) AutoScheduleMinutes = 1440;
+        if (AutoCanaryCount < 0) AutoCanaryCount = 0;
     }
 
     /// <summary>

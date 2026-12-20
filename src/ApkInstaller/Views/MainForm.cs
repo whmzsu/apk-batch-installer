@@ -38,6 +38,17 @@ public sealed class MainForm : Form
     private readonly TextBox _dirBox = new();
     private readonly TabControl _tabs = new();
 
+    // 版本看板（M1.1）
+    private readonly DataGridView _versionGrid = new();
+    private readonly Button _btnCheckVersions = new();
+    private readonly Button _btnUpdateOutdated = new();
+    private readonly Label _versionSummary = new();
+    private IReadOnlyList<VersionCheckRow> _versionRows = Array.Empty<VersionCheckRow>();
+    private bool _checkingVersions;
+
+    // 自动更新（M1.1）
+    private AutoUpdateService? _autoUpdate;
+
     private bool _loadingSettings;
     private CancellationTokenSource? _cts;
     private IReadOnlyList<ApkInfo> _apks = Array.Empty<ApkInfo>();
@@ -67,6 +78,13 @@ public sealed class MainForm : Form
         // 列宽自适应：窗体首次显示后按实际可用宽度分配，之后随窗口缩放保持比例
         Shown += (_, _) => ApplyColumnWidths();
         Resize += (_, _) => ApplyColumnWidths();
+        // 关闭时停止自动更新轮询并取消手动任务（避免后台 adb 进程残留）
+        FormClosed += (_, _) =>
+        {
+            _autoUpdate?.Dispose();
+            _autoUpdate = null;
+            try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
+        };
     }
 
     /// <summary>把配置应用到服务与控制，保存设置后调用以立即生效。</summary>
@@ -98,11 +116,331 @@ public sealed class MainForm : Form
         _chkNoVer.Checked = settings.SkipVersionCheck;
         _chkDry.Checked = settings.DryRun;
         _chkLaunch.Checked = settings.LaunchAfterInstall;
-        _statusHint.Text = $"adb: {Path.GetFileName(settings.ResolvedAdbPath)}   提示：拖入 APK 或点「扫描目录」入库，再勾选设备开始安装";
+        UpdateAutoStatus();
 
         if (!refresh) return;
         RefreshDevices();
         LoadRepository();
+        RestartAutoUpdate();
+    }
+
+    // ---------- 自动更新（M1.1）----------
+
+    /// <summary>按当前配置构造自动更新上下文快照：每轮轮询都会重新读取，设置保存后立即生效。</summary>
+    private AutoUpdateContext BuildAutoContext()
+    {
+        var s = _settings;
+        var apks = _repo == null
+            ? Array.Empty<ApkInfo>()
+            : ApkSelection.LatestPerPackage(_repo.Entries.Select(e => e.ToApkInfo()));
+
+        return new AutoUpdateContext
+        {
+            Settings = s,
+            Adb = _adb,
+            Parser = _parser,
+            History = _history,
+            Apks = apks,
+            WatchEnabled = s.AutoWatchEnabled,
+            ScheduleEnabled = s.AutoScheduleEnabled,
+            PollInterval = TimeSpan.FromSeconds(Math.Max(1, s.WatchIntervalSeconds)),
+            Debounce = TimeSpan.FromSeconds(Math.Max(0, s.AutoWatchDebounceSeconds)),
+            ScheduleInterval = TimeSpan.FromMinutes(Math.Max(1, s.AutoScheduleMinutes)),
+            CanaryCount = Math.Max(0, s.AutoCanaryCount),
+            LaunchAfterInstall = s.AutoUpdateLaunch,
+            DryRun = s.AutoUpdateDryRun,
+            Jobs = s.Jobs,
+            IgnoredSerials = s.IgnoredDeviceSerials.ToList(),
+        };
+    }
+
+    /// <summary>设置保存 / 仓库加载后重启自动更新轮询循环。</summary>
+    private void RestartAutoUpdate()
+    {
+        _autoUpdate?.Dispose();
+        _autoUpdate = null;
+
+        if (!_settings.AutoWatchEnabled && !_settings.AutoScheduleEnabled)
+        {
+            UpdateAutoStatus();
+            return;
+        }
+
+        var service = new AutoUpdateService(BuildAutoContext, () => _cts != null);
+        service.Log += (level, message) => LogLine($"[自动更新] {message}", level switch
+        {
+            AutoUpdateLogLevel.Ok => Color.Green,
+            AutoUpdateLogLevel.Warn => Color.Orange,
+            AutoUpdateLogLevel.Error => Color.Red,
+            _ => Color.DodgerBlue,
+        });
+        service.ResultReported += r => LogLine(
+            $"[自动更新] {r.Serial}  {r.ApkName}  {r.Message}",
+            r.Status switch
+            {
+                InstallStatus.Ok => Color.Green,
+                InstallStatus.Skip => Color.Gray,
+                InstallStatus.Fail => Color.Red,
+                InstallStatus.Will => Color.DodgerBlue,
+                _ => Color.Black,
+            });
+        service.DeviceDetected += OnAutoDeviceDetected;
+        service.RunCompleted += OnAutoRunCompleted;
+
+        _autoUpdate = service;
+        service.Start();
+        UpdateAutoStatus();
+        var mode = new List<string>();
+        if (_settings.AutoWatchEnabled) mode.Add("监听插入设备");
+        if (_settings.AutoScheduleEnabled) mode.Add($"定时每 {_settings.AutoScheduleMinutes} 分钟");
+        LogLine($"[自动更新] 已启动：{string.Join(" + ", mode)}" +
+                (_settings.AutoCanaryCount > 0 ? $"，灰度每批 {_settings.AutoCanaryCount} 台" : "") +
+                (_settings.AutoUpdateDryRun ? "，干跑" : ""), Color.DodgerBlue);
+    }
+
+    private void UpdateAutoStatus()
+    {
+        var s = _settings;
+        var parts = new List<string>();
+        if (s.AutoWatchEnabled) parts.Add($"监听中（插入后 {s.AutoWatchDebounceSeconds} 秒）");
+        if (s.AutoScheduleEnabled) parts.Add($"定时每 {s.AutoScheduleMinutes} 分钟");
+        var auto = parts.Count == 0
+            ? "未启用"
+            : string.Join(" + ", parts) +
+              (s.AutoCanaryCount > 0 ? $" · 灰度 {s.AutoCanaryCount} 台" : "") +
+              (s.AutoUpdateDryRun ? " · 干跑" : "");
+        _statusHint.Text = $"adb: {Path.GetFileName(s.ResolvedAdbPath)}   自动更新: {auto}   提示：拖入 APK 或点「扫描目录」入库，再勾选设备开始安装";
+    }
+
+    /// <summary>监听模式发现新设备：增量加入设备列表（不重置用户已有勾选）。</summary>
+    private void OnAutoDeviceDetected(DeviceInfo device)
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(() => OnAutoDeviceDetected(device))); }
+            catch (InvalidOperationException) { }
+            return;
+        }
+        if (_settings.IgnoredDeviceSerials.Contains(device.Serial, StringComparer.Ordinal)) return;
+
+        foreach (ListViewItem existing in _deviceList.Items)
+        {
+            if (existing.Tag is DeviceInfo d && string.Equals(d.Serial, device.Serial, StringComparison.Ordinal))
+            {
+                existing.SubItems[1].Text = device.State;
+                if (device.IsOnline && !existing.Checked) existing.Checked = true;
+                return;
+            }
+        }
+        var item = new ListViewItem(device.Serial) { Tag = device, Checked = device.IsOnline };
+        item.SubItems.Add(device.State);
+        item.SubItems.Add(device.Model ?? "");
+        item.SubItems.Add(device.AndroidVersion ?? "");
+        _deviceList.Items.Add(item);
+    }
+
+    private void OnAutoRunCompleted(AutoUpdateRunResult result)
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(() => OnAutoRunCompleted(result))); }
+            catch (InvalidOperationException) { }
+            return;
+        }
+        LoadHistory();
+        SetStatus($"自动更新完成（{result.Reason}）：成功 {result.Ok} / 跳过 {result.Skip} / 失败 {result.Fail}" +
+                  (result.StoppedAtCanary ? "（灰度拦截，已停止全量）" : ""));
+        _tabs.Invalidate();
+    }
+
+    // ---------- 版本看板（M1.1）----------
+
+    private void SetupVersionTab()
+    {
+        var page = new TabPage("版本看板");
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            Padding = new Padding(0),
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36F));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        var bar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 4,
+            RowCount = 1,
+            Margin = new Padding(0),
+        };
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bar.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        _btnCheckVersions.Text = "检查版本";
+        _btnCheckVersions.Dock = DockStyle.Fill;
+        _btnCheckVersions.Margin = new Padding(4, 3, 4, 3);
+        _btnCheckVersions.Click += async (_, _) => await CheckVersionsAsync();
+        bar.Controls.Add(_btnCheckVersions, 0, 0);
+
+        _btnUpdateOutdated.Text = "更新落后设备";
+        _btnUpdateOutdated.Dock = DockStyle.Fill;
+        _btnUpdateOutdated.Margin = new Padding(0, 3, 4, 3);
+        _btnUpdateOutdated.Click += async (_, _) => await UpdateOutdatedAsync();
+        bar.Controls.Add(_btnUpdateOutdated, 1, 0);
+
+        _versionSummary.Text = "点「检查版本」对比在线设备与仓库最新版本（仅比较每个包的最新 APK）";
+        _versionSummary.Dock = DockStyle.Fill;
+        _versionSummary.TextAlign = ContentAlignment.MiddleLeft;
+        _versionSummary.ForeColor = Color.DimGray;
+        _versionSummary.AutoSize = false;
+        _versionSummary.Margin = new Padding(8, 0, 8, 0);
+        bar.Controls.Add(_versionSummary, 2, 0);
+
+        layout.Controls.Add(bar, 0, 0);
+
+        _versionGrid.Dock = DockStyle.Fill;
+        _versionGrid.ReadOnly = true;
+        _versionGrid.AllowUserToAddRows = false;
+        _versionGrid.AllowUserToDeleteRows = false;
+        _versionGrid.RowHeadersVisible = false;
+        _versionGrid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+        _versionGrid.MultiSelect = false;
+        _versionGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        _versionGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "serial", HeaderText = "设备", FillWeight = 55 });
+        _versionGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "pkg", HeaderText = "包名", FillWeight = 110 });
+        _versionGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "device", HeaderText = "设备版本", FillWeight = 45 });
+        _versionGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "repo", HeaderText = "仓库版本", FillWeight = 65 });
+        _versionGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "state", HeaderText = "状态", FillWeight = 40 });
+        _versionGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "apk", HeaderText = "APK 文件", FillWeight = 80 });
+        layout.Controls.Add(_versionGrid, 0, 1);
+
+        page.Controls.Add(layout);
+        _tabs.TabPages.Add(page);
+        UpdateVersionButtons();
+    }
+
+    private void UpdateVersionButtons()
+    {
+        var busy = _cts != null || _checkingVersions;
+        _btnCheckVersions.Enabled = !busy;
+        _btnUpdateOutdated.Enabled = !busy && _versionRows.Any(r => r.IsOutdated);
+    }
+
+    /// <summary>检查版本：对全部可见在线设备 × 仓库每包最新 APK 比较 versionCode。</summary>
+    private async Task CheckVersionsAsync()
+    {
+        if (_checkingVersions) return;
+        if (_repo == null) return;
+
+        var apks = ApkSelection.LatestPerPackage(_repo.Entries.Select(e => e.ToApkInfo()));
+        if (apks.Count == 0)
+        {
+            MessageBox.Show(this, "APK 仓库里没有可比较的 APK（需要能解析出包名和 versionCode）。", "版本看板", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        _checkingVersions = true;
+        UpdateVersionButtons();
+        SetStatus("正在检查设备版本…");
+        try
+        {
+            var ignored = new HashSet<string>(_settings.IgnoredDeviceSerials, StringComparer.Ordinal);
+            var devices = (await _adb.ListDevicesAsync().ConfigureAwait(true)).Where(d => !ignored.Contains(d.Serial)).ToList();
+            var online = devices.Where(d => d.IsOnline).ToList();
+            if (online.Count == 0)
+            {
+                _versionRows = Array.Empty<VersionCheckRow>();
+                BindVersionRows();
+                _versionSummary.Text = "当前没有在线设备可检查";
+                SetStatus("版本检查：没有在线设备");
+                return;
+            }
+
+            var checker = new VersionChecker();
+            var rows = await checker.CheckAsync(_adb, online, apks).ConfigureAwait(true);
+            _versionRows = rows;
+            BindVersionRows();
+            var outdated = rows.Count(r => r.State == VersionState.Outdated);
+            var uptodate = rows.Count(r => r.State == VersionState.UpToDate);
+            var notInstalled = rows.Count(r => r.State == VersionState.NotInstalled);
+            var unknown = rows.Count(r => r.State == VersionState.Unknown);
+            _versionSummary.Text = $"{online.Count} 台设备 × {apks.Count} 个包：落后 {outdated} / 最新 {uptodate} / 未安装 {notInstalled} / 未知 {unknown}";
+            SetStatus($"版本检查完成：落后 {outdated} 项" + (outdated > 0 ? "，可点「更新落后设备」" : "，全部最新"));
+            LogLine($"版本检查：{online.Count} 台设备 × {apks.Count} 个包 → 落后 {outdated}、最新 {uptodate}、未安装 {notInstalled}、未知 {unknown}",
+                outdated > 0 ? Color.Orange : Color.Green);
+        }
+        catch (Exception ex)
+        {
+            LogLine("检查版本失败: " + ex.Message, Color.Red);
+            SetStatus("检查版本失败");
+        }
+        finally
+        {
+            _checkingVersions = false;
+            UpdateVersionButtons();
+        }
+    }
+
+    private void BindVersionRows()
+    {
+        _versionGrid.Rows.Clear();
+        foreach (var row in _versionRows)
+        {
+            var index = _versionGrid.Rows.Add(
+                row.Serial,
+                row.PackageName,
+                row.DeviceVersionText,
+                row.RepoVersionText,
+                row.StateText,
+                row.ApkName);
+            var gridRow = _versionGrid.Rows[index];
+            gridRow.DefaultCellStyle.ForeColor = row.State switch
+            {
+                VersionState.Outdated => Color.DarkOrange,
+                VersionState.NotInstalled => Color.DimGray,
+                VersionState.Unknown => Color.Gray,
+                _ => Color.Black,
+            };
+        }
+        UpdateVersionButtons();
+    }
+
+    /// <summary>仅对版本看板中标为「落后」的设备 × APK 执行安装（走正常安装管线，写统计/历史）。</summary>
+    private async Task UpdateOutdatedAsync()
+    {
+        var outdated = _versionRows.Where(r => r.IsOutdated && r.Apk != null).ToList();
+        if (outdated.Count == 0)
+        {
+            LogLine("版本看板没有落后的设备（请先点「检查版本」）", Color.DimGray);
+            return;
+        }
+
+        var devices = outdated.Select(r => r.Serial).Distinct(StringComparer.Ordinal)
+            .Select(serial => new DeviceInfo { Serial = serial, State = "device" })
+            .ToList();
+        var apks = outdated.Select(r => r.Apk!)
+            .GroupBy(a => a.Path, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
+
+        var preview = string.Join(Environment.NewLine, outdated.Take(10).Select(r => $"{r.Serial}  {r.PackageName}  {r.DeviceVersionText} → {r.RepoVersionCode}"));
+        if (outdated.Count > 10) preview += $"{Environment.NewLine}... 等共 {outdated.Count} 项";
+        var confirm = MessageBox.Show(this,
+            $"将对 {devices.Count} 台设备更新 {apks.Count} 个落后 APK（共 {outdated.Count} 项）：{Environment.NewLine}{Environment.NewLine}" +
+            $"{preview}{Environment.NewLine}{Environment.NewLine}确定继续？（同版本安装会自动跳过）",
+            "更新落后设备", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (confirm != DialogResult.Yes) return;
+
+        await RunAsync(false, null, devices, apks);
+        await CheckVersionsAsync();
     }
 
     private void OpenSettings()
@@ -233,10 +571,11 @@ public sealed class MainForm : Form
 
         // 底部 Tab
         _tabs.Dock = DockStyle.Bottom;
-        _tabs.Height = 260;
+        _tabs.Height = 270;
         SetupLogTab();
         SetupStatsTab();
         SetupHistoryTab();
+        SetupVersionTab();
         Controls.Add(_tabs);
 
         // 状态栏
@@ -1212,15 +1551,18 @@ public sealed class MainForm : Form
         await RunAsync(true, pkg);
     }
 
-    private async Task RunAsync(bool downgrade, string? pkg = null)
+    private async Task RunAsync(
+        bool downgrade,
+        string? pkg = null,
+        IReadOnlyList<DeviceInfo>? deviceOverride = null,
+        IReadOnlyList<ApkInfo>? apkOverride = null)
     {
-        var devices = SelectedDevices();
-        var apks = SelectedApks();
+        var devices = deviceOverride?.Where(d => d.IsOnline).ToList() ?? SelectedDevices();
+        var apks = apkOverride?.ToList() ?? SelectedApks();
         if (devices.Count == 0) { MessageBox.Show("请先勾选至少一台在线设备", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
         if (apks.Count == 0) { MessageBox.Show("请先勾选至少一个 APK", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
 
-        // 只安装勾选的 APK：InstallService 从 IApkSource 拿全部，这里临时限定目录不可行；
-        // 改为按勾选集合构造临时源，保证行为一致。
+        // 只安装选中的 APK（勾选项或版本看板指定的落后项），其余安装逻辑保持一致
         var selectedSource = new ListApkSource(apks.Select(a => a.Path).ToList());
         var installer = new InstallService(_adb, _parser, selectedSource, _history);
         installer.ApksPrepared += (_, prepared) => _apks = prepared;
@@ -1277,9 +1619,10 @@ public sealed class MainForm : Form
         }
         finally
         {
-            SetBusy(false);
-            _cts?.Dispose();
+            var cts = _cts;
             _cts = null;
+            cts?.Dispose();
+            SetBusy(false);
         }
     }
 
@@ -1340,15 +1683,8 @@ public sealed class MainForm : Form
         _btnRollback.Enabled = !busy;
         _btnRefresh.Enabled = !busy;
         _btnScan.Enabled = !busy;
+        UpdateVersionButtons();
         UseWaitCursor = busy;
     }
 
-    /// <summary>把勾选的 APK 路径转成固定列表源，供单次任务使用。</summary>
-    private sealed class ListApkSource : IApkSource
-    {
-        private readonly IReadOnlyList<string> _paths;
-        public ListApkSource(IReadOnlyList<string> paths) => _paths = paths;
-        public string Name => "勾选的 APK";
-        public Task<IReadOnlyList<string>> ListApksAsync(CancellationToken ct = default) => Task.FromResult(_paths);
-    }
 }

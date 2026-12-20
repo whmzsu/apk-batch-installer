@@ -1,5 +1,23 @@
 # 变更记录
 
+## [1.1.0] — M1.1 自动更新
+
+### 新增
+- 自动更新引擎 `Services/AutoUpdateService`（+ `AutoUpdateContext` / `AutoUpdateRunResult`）：后台轮询 `adb devices`，支持监听模式与定时窗口，复用 `InstallService`（同版本跳过、写历史、失败不阻塞）
+  - 监听模式：新在线设备先经防抖等待（默认 5 秒等授权/就绪）再更新；设备掉线清理状态、重插再次触发；失败不自动重试；已隐藏设备（`IgnoredDeviceSerials`）跳过；手动安装任务进行中自动让路（不消耗待办，下轮补上）
+  - 定时窗口：启用后完整等待一个间隔（默认 30 分钟），到点对全部可见在线设备检查更新
+  - 灰度发布：设备数超过 `AutoCanaryCount` 时先推 N 台，灰度批无失败才继续剩余设备，有失败立即停止全量推送
+  - 事件回传：日志（Info/Ok/Warn/Error）、逐条安装结果、新设备发现（界面增量加设备行）、轮次完成（刷新历史与状态栏）
+- 自动更新目标选择 `ApkSelection.LatestPerPackage`：仓库中每个包只取 `versionCode` 最高的 APK，排除解析失败条目，同版本按修改时间/路径稳定排序
+- 版本落后看板：「版本看板」Tab + `VersionChecker`（默认 4 并发）对比在线设备与仓库最新版本，状态分 落后 / 最新 / 未安装 / 未知；支持「检查版本」与「更新落后设备」（仅对落后项安装，二次确认，完成后自动复查）
+- 设置页新增「自动更新」区块：监听开关、轮询秒数、插入后等待秒数、定时开关与分钟数、灰度每批台数、自动更新装完自启、自动更新干跑；`AppSettings` 新增 `AutoWatchEnabled / AutoWatchDebounceSeconds / AutoScheduleEnabled / AutoScheduleMinutes / AutoCanaryCount / AutoUpdateLaunch / AutoUpdateDryRun`，`Normalize` 做范围钳制（`WatchIntervalSeconds` 复用为监听轮询间隔）
+- 主界面状态栏常驻显示自动更新状态（监听/定时/灰度/干跑），设置保存后自动更新循环立即按新配置重启
+- 公共 `ListApkSource`（原 MainForm 私有类移入 `Services/IApkSource.cs`），版本看板与自动更新共用
+- 版本号升至 1.1.0
+
+### 测试
+- 新增 `ApkSelectionTests`（每包最新、排除解析失败、包名忽略大小写）、`VersionCheckerTests`（落后/最新/未安装/未知/离线跳过）、`AutoUpdateServiceTests`（防抖、重插拔、忽略设备、手动互斥、定时周期、灰度拦截/放行、同版本跳过、空仓库）、`AppSettingsTests` 自动更新字段持久化与钳制；测试 27 → 43 项全部通过
+
 ## [Unreleased] — M1 基础可用
 
 ### 新增

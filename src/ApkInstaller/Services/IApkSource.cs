@@ -17,3 +17,19 @@ public interface IApkSource
     /// <summary>枚举当前来源中所有可用的 APK 文件完整路径。</summary>
     Task<IReadOnlyList<string>> ListApksAsync(CancellationToken ct = default);
 }
+
+/// <summary>固定路径列表来源：供「只装勾选的 APK」「自动更新目标」等单次任务使用。</summary>
+public sealed class ListApkSource : IApkSource
+{
+    private readonly IReadOnlyList<string> _paths;
+
+    public ListApkSource(IReadOnlyList<string> paths)
+    {
+        _paths = paths;
+    }
+
+    public string Name => "指定 APK 列表";
+
+    public Task<IReadOnlyList<string>> ListApksAsync(CancellationToken ct = default) =>
+        Task.FromResult(_paths);
+}

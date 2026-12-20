@@ -86,4 +86,45 @@ public class AppSettingsTests : IDisposable
         empty.Normalize();
         Assert.Equal(new[] { "apks" }, empty.ApkDirectories);
     }
+
+    [Fact]
+    public void AutoUpdateSettings_ArePersisted_AndClampedByNormalize()
+    {
+        var original = new AppSettings
+        {
+            AutoWatchEnabled = true,
+            WatchIntervalSeconds = 2,
+            AutoWatchDebounceSeconds = 7,
+            AutoScheduleEnabled = true,
+            AutoScheduleMinutes = 15,
+            AutoCanaryCount = 2,
+            AutoUpdateLaunch = true,
+            AutoUpdateDryRun = true,
+        };
+        original.Save(_tempFile);
+
+        var loaded = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_tempFile))!;
+        loaded.Normalize();
+        Assert.True(loaded.AutoWatchEnabled);
+        Assert.Equal(2, loaded.WatchIntervalSeconds);
+        Assert.Equal(7, loaded.AutoWatchDebounceSeconds);
+        Assert.True(loaded.AutoScheduleEnabled);
+        Assert.Equal(15, loaded.AutoScheduleMinutes);
+        Assert.Equal(2, loaded.AutoCanaryCount);
+        Assert.True(loaded.AutoUpdateLaunch);
+        Assert.True(loaded.AutoUpdateDryRun);
+
+        var bad = new AppSettings
+        {
+            WatchIntervalSeconds = 0,
+            AutoWatchDebounceSeconds = -5,
+            AutoScheduleMinutes = 0,
+            AutoCanaryCount = -1,
+        };
+        bad.Normalize();
+        Assert.Equal(3, bad.WatchIntervalSeconds);
+        Assert.Equal(0, bad.AutoWatchDebounceSeconds);
+        Assert.Equal(30, bad.AutoScheduleMinutes);
+        Assert.Equal(0, bad.AutoCanaryCount);
+    }
 }
