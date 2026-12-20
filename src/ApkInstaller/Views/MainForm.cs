@@ -413,21 +413,37 @@ public sealed class MainForm : Form
         };
 
         var menu = new ContextMenuStrip();
-        menu.Items.Add("全选", null, (_, _) => SetAllApkChecks(true));
-        menu.Items.Add("全不选", null, (_, _) => SetAllApkChecks(false));
-        menu.Items.Add("反选", null, (_, _) => InvertApkChecks());
+        ToolStripMenuItem AddMenuItem(string text, Action onClick, string scope)
+        {
+            var item = new ToolStripMenuItem(text, null, (_, _) => onClick());
+            item.Tag = scope;
+            return item;
+        }
+        menu.Items.Add(AddMenuItem("全选", () => SetAllApkChecks(true), "check-all"));
+        menu.Items.Add(AddMenuItem("全不选", () => SetAllApkChecks(false), "check-all"));
+        menu.Items.Add(AddMenuItem("反选", () => InvertApkChecks(), "check-all"));
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("删除选中条目（保留文件）", null, (_, _) => RemoveSelectedEntries());
-        menu.Items.Add("删除选中条目并删除文件（永久）", null, (_, _) => DeleteSelectedApkFiles());
+        // 高亮（鼠标选中行）与勾选（复选框）分开，避免歧义
+        menu.Items.Add(AddMenuItem("删除高亮条目（保留文件）", RemoveSelectedEntries, "selected"));
+        menu.Items.Add(AddMenuItem("删除高亮条目并删除文件（永久）", DeleteSelectedApkFiles, "selected"));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(AddMenuItem("删除勾选条目（保留文件）", RemoveCheckedEntries, "checked"));
+        menu.Items.Add(AddMenuItem("删除勾选条目并删除文件（永久）", DeleteCheckedApkFiles, "checked"));
         menu.Opening += (_, _) =>
         {
             var hasItems = _apkList.Items.Count > 0;
-            var hasTargets = _apkList.CheckedItems.Count > 0 || _apkList.SelectedItems.Count > 0;
+            var hasChecked = _apkList.CheckedItems.Count > 0;
+            var hasSelected = _apkList.SelectedItems.Count > 0;
             foreach (ToolStripItem item in menu.Items)
             {
                 if (item is ToolStripSeparator) continue;
-                // 全选/全不选/反选只看有无条目；删除类还需要有目标（勾选或高亮选中）
-                item.Enabled = item.Text is "全选" or "全不选" or "反选" ? hasItems : hasTargets;
+                item.Enabled = (item.Tag as string) switch
+                {
+                    "check-all" => hasItems,
+                    "checked" => hasChecked,
+                    "selected" => hasSelected,
+                    _ => false,
+                };
             }
         };
         _apkList.ContextMenuStrip = menu;
@@ -518,12 +534,15 @@ public sealed class MainForm : Form
         LogLine($"拖拽添加 {addedApks.Count} 个 APK 路径（不移动文件，仓库共 {_repo.Count} 个）", Color.Green);
     }
 
-    private void RemoveSelectedEntries()
+    // 高亮（鼠标选中行）与勾选（复选框）分开处理，互不回退，避免误删
+    private void RemoveSelectedEntries() => RemoveEntries(SelectedApkInfos(), "高亮");
+    private void RemoveCheckedEntries() => RemoveEntries(SelectedApks(), "勾选");
+
+    private void RemoveEntries(List<ApkInfo> selected, string scope)
     {
-        var selected = CheckedOrSelectedApkInfos();
         if (selected.Count == 0)
         {
-            LogLine("请先勾选或选中要删除的 APK 条目", Color.DimGray);
+            LogLine($"请先{(scope == "勾选" ? "勾选" : "高亮选中")}要删除的 APK 条目", Color.DimGray);
             return;
         }
         if (selected.Count > 1)
@@ -531,7 +550,7 @@ public sealed class MainForm : Form
             var preview = string.Join(Environment.NewLine, selected.Take(8).Select(a => a.Path));
             if (selected.Count > 8) preview += $"{Environment.NewLine}... 等共 {selected.Count} 个条目";
             var confirm = MessageBox.Show(this,
-                $"将从仓库移除以下 {selected.Count} 个条目（APK 文件保留在磁盘上）：{Environment.NewLine}{Environment.NewLine}" +
+                $"将从仓库移除以下 {selected.Count} 个{scope}条目（APK 文件保留在磁盘上）：{Environment.NewLine}{Environment.NewLine}" +
                 $"{preview}{Environment.NewLine}{Environment.NewLine}确定继续？",
                 "删除条目确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
             if (confirm != DialogResult.Yes) return;
@@ -541,16 +560,18 @@ public sealed class MainForm : Form
         if (removed == 0) return;
         SaveRepositoryQuietly();
         RemoveApkRows(paths);
-        SetStatus($"已从仓库移除 {removed} 个条目（文件保留，仓库剩 {_repo.Count} 个）");
-        LogLine($"已移除 {removed} 个 APK 条目（仅移除仓库记录，文件保留；目录内文件下次扫描目录会重新加入）", Color.Green);
+        SetStatus($"已从仓库移除 {removed} 个{scope}条目（文件保留，仓库剩 {_repo.Count} 个）");
+        LogLine($"已移除 {removed} 个 APK{scope}条目（仅移除仓库记录，文件保留；目录内文件下次扫描目录会重新加入）", Color.Green);
     }
 
-    private void DeleteSelectedApkFiles()
+    private void DeleteSelectedApkFiles() => DeleteApkFiles(SelectedApkInfos(), "高亮");
+    private void DeleteCheckedApkFiles() => DeleteApkFiles(SelectedApks(), "勾选");
+
+    private void DeleteApkFiles(List<ApkInfo> selected, string scope)
     {
-        var selected = CheckedOrSelectedApkInfos();
         if (selected.Count == 0)
         {
-            LogLine("请先勾选或选中要删除的 APK 条目", Color.DimGray);
+            LogLine($"请先{(scope == "勾选" ? "勾选" : "高亮选中")}要删除的 APK 条目", Color.DimGray);
             return;
         }
 
@@ -558,7 +579,7 @@ public sealed class MainForm : Form
         if (selected.Count > 8) preview += $"{Environment.NewLine}... 等共 {selected.Count} 个文件";
         var confirm = MessageBox.Show(this,
             $"⚠️ 此操作非常危险，可能导致不可逆的数据丢失！{Environment.NewLine}{Environment.NewLine}" +
-            $"将永久删除磁盘上的以下 {selected.Count} 个 APK 文件（不进入回收站），并从仓库移除：{Environment.NewLine}" +
+            $"将永久删除磁盘上的以下 {selected.Count} 个{scope} APK 文件（不进入回收站），并从仓库移除：{Environment.NewLine}" +
             $"{preview}{Environment.NewLine}{Environment.NewLine}确定继续？",
             "删除 APK 文件确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
         if (confirm != DialogResult.Yes) return;
@@ -594,8 +615,8 @@ public sealed class MainForm : Form
         }
         if (removedPaths.Count > 0)
         {
-            SetStatus($"已删除 {removedPaths.Count} 个 APK 文件（仓库剩 {_repo.Count} 个）");
-            LogLine($"已删除 {removedPaths.Count} 个 APK 文件及其仓库条目", Color.Green);
+            SetStatus($"已删除 {removedPaths.Count} 个{scope} APK 文件（仓库剩 {_repo.Count} 个）");
+            LogLine($"已删除 {removedPaths.Count} 个 APK{scope}文件及其仓库条目", Color.Green);
         }
     }
 
@@ -985,13 +1006,6 @@ public sealed class MainForm : Form
             .Where(a => a != null)
             .Select(a => a!)
             .ToList();
-
-    /// <summary>右键删除目标：优先取已勾选的条目；一个都没勾选时退回高亮选中的行。</summary>
-    private List<ApkInfo> CheckedOrSelectedApkInfos()
-    {
-        var checkedApks = SelectedApks();
-        return checkedApks.Count > 0 ? checkedApks : SelectedApkInfos();
-    }
 
     private List<DeviceInfo> SelectedDevices() =>
         _deviceList.CheckedItems.Cast<ListViewItem>()

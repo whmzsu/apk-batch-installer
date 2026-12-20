@@ -8,7 +8,7 @@
 - APK 仓库独立文件持久化（`Models/ApkRepositoryEntry` + `Services/ApkRepository`）：条目统一存入 exe 同目录 `apk-repository.json`（路径、来源 Directory/Manual、大小/修改时间与包名/版本缓存），文件未变化时命中缓存不再调用 aapt；首次启动自动从当前 APK 目录导入一次，旧版 `appsettings.json` 的 `ExtraApkPaths` 自动迁移；启动/保存设置只加载仓库文件，不再全量扫描
 - 「扫描目录」只同步当前选定目录的目录来源条目（新增/更新/移除），手动添加条目不受影响；顶部「重新扫描」改为「刷新仓库」：仅校验失效文件并刷新变化元数据，不重新枚举目录、不恢复已移除条目
 - 拖拽添加/移除仓库条目改为增量更新列表并写仓库文件，不再触发全量扫描；右键菜单统一为「从仓库移除条目（保留文件）」和「删除条目并删除文件（永久，二次确认）」，目录来源与手动添加条目一视同仁；ListView 右键先选中光标下条目
-- APK 列表右键菜单新增「全选 / 全不选 / 反选」批量设置勾选状态；「删除选中条目（保留文件）」「删除选中条目并删除文件（永久）」统一作用于勾选条目（未勾选任何条目时退回高亮选中的行；批量移除条目时二次确认）
+- APK 列表右键菜单新增「全选 / 全不选 / 反选」批量设置勾选状态；高亮（鼠标选中行）与勾选（复选框）删除分开：「删除高亮条目（保留文件）」「删除高亮条目并删除文件（永久）」只作用于高亮行，「删除勾选条目（保留文件）」「删除勾选条目并删除文件（永久）」只作用于勾选条目，两者互不回退；按当前有无条目/勾选/高亮分别启停；批量移除条目（>1）时二次确认
 - 数据模型：DeviceInfo / ApkInfo / InstallResult / InstallOptions / InstallSummary
 - 服务接口：IAdbClient / IApkParser / IApkSource
 - 服务实现：AdbClient / ApkParser / LocalDirectoryApkSource / InstallService / HistoryService / ProcessRunner / AppSettings
