@@ -9,9 +9,9 @@
     <RootNamespace>ApkInstaller</RootNamespace>
     <AssemblyName>ApkInstaller</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.2.0</Version>
+    <Version>1.3.0</Version>
     <Authors>ApkInstaller</Authors>
-    <Description>Windows 原生 GUI，通过 USB ADB 批量安装 APK 到多台安卓设备</Description>
+    <Description>Windows 原生 GUI，通过 USB / 网络 ADB 批量安装 APK 到多台安卓设备</Description>
   </PropertyGroup>
 
   <!-- 单文件发布：双击即用，无需安装运行时 -->

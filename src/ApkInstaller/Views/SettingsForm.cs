@@ -29,6 +29,9 @@ public sealed class SettingsForm : Form
     private readonly NumericUpDown _debounceSeconds = new();
     private readonly NumericUpDown _scheduleMinutes = new();
     private readonly NumericUpDown _canaryCount = new();
+    private readonly NumericUpDown _netReconnectSeconds = new();
+    private readonly NumericUpDown _netTcpipPort = new();
+    private readonly NumericUpDown _netInstallTimeout = new();
     private readonly TextBox _resolved = new();
     private readonly Button _btnOk = new();
     private readonly Button _btnCancel = new();
@@ -54,7 +57,7 @@ public sealed class SettingsForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 3,
-            RowCount = 23,
+            RowCount = 27,
             Padding = new Padding(12),
             AutoScroll = true,
         };
@@ -65,8 +68,8 @@ public sealed class SettingsForm : Form
         root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         for (var i = 0; i < root.RowCount; i++)
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
-        root.RowStyles[21].Height = 110F; // 当前解析可能包含长路径，需要足够高度 + 自动换行
-        root.RowStyles[22].Height = 44F;
+        root.RowStyles[25].Height = 110F; // 当前解析可能包含长路径，需要足够高度 + 自动换行
+        root.RowStyles[26].Height = 44F;
 
         AddRow(root, 0, "adb.exe 路径:", _adbPath,
             MakeButton("浏览...", (_, _) => BrowseFile(_adbPath, "adb.exe|adb.exe|可执行文件 (*.exe)|*.exe|所有文件|*.*")));
@@ -143,6 +146,32 @@ public sealed class SettingsForm : Form
         _chkAutoDry.Text = "自动更新干跑（只记录，不真正安装）";
         AddRow(root, 20, "", _chkAutoDry, null);
 
+        // ---- 网络 ADB（N1）----
+        var netHeader = new Label
+        {
+            Text = "网络 ADB",
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font(Control.DefaultFont, FontStyle.Bold),
+            AutoSize = false,
+        };
+        AddRow(root, 21, "", netHeader, null);
+
+        _netReconnectSeconds.Minimum = 3;
+        _netReconnectSeconds.Maximum = 3600;
+        AddRow(root, 22, "重连间隔(秒):", _netReconnectSeconds,
+            new Label { Text = "后台检查并重连已保存无线设备的周期", AutoSize = true, ForeColor = Color.DimGray, TextAlign = ContentAlignment.MiddleLeft });
+
+        _netTcpipPort.Minimum = 1;
+        _netTcpipPort.Maximum = 65535;
+        AddRow(root, 23, "转无线端口:", _netTcpipPort,
+            new Label { Text = "USB 一键转无线默认端口（通常 5555）", AutoSize = true, ForeColor = Color.DimGray, TextAlign = ContentAlignment.MiddleLeft });
+
+        _netInstallTimeout.Minimum = 10;
+        _netInstallTimeout.Maximum = 3600;
+        AddRow(root, 24, "安装超时(秒):", _netInstallTimeout,
+            new Label { Text = "无线设备安装超时（链路比 USB 慢）", AutoSize = true, ForeColor = Color.DimGray, TextAlign = ContentAlignment.MiddleLeft });
+
         // 用只读多行 TextBox 而非 Label：Label 在 AutoSize=false 时超长文本会被裁掉，
         // TextBox 支持自动换行，长路径能完整显示。
         _resolved.ReadOnly = true;
@@ -152,7 +181,7 @@ public sealed class SettingsForm : Form
         _resolved.BackColor = SystemColors.Control;
         _resolved.ForeColor = Color.DimGray;
         _resolved.ScrollBars = ScrollBars.Vertical;
-        AddRow(root, 21, "当前解析:", _resolved, null);
+        AddRow(root, 25, "当前解析:", _resolved, null);
 
         _btnOk.Text = "确定";
         _btnOk.Width = 88;
@@ -171,7 +200,7 @@ public sealed class SettingsForm : Form
         buttons.Controls.Add(_btnOk);
         buttons.Controls.Add(_btnCancel);
         buttonHost.Controls.Add(buttons);
-        AddRow(root, 22, "", buttonHost, null);
+        AddRow(root, 26, "", buttonHost, null);
 
         AcceptButton = _btnOk;
         CancelButton = _btnCancel;
@@ -202,6 +231,9 @@ public sealed class SettingsForm : Form
         _canaryCount.Value = Math.Max(_canaryCount.Minimum, Math.Min(_canaryCount.Maximum, Settings.AutoCanaryCount));
         _chkAutoLaunch.Checked = Settings.AutoUpdateLaunch;
         _chkAutoDry.Checked = Settings.AutoUpdateDryRun;
+        _netReconnectSeconds.Value = Math.Max(_netReconnectSeconds.Minimum, Math.Min(_netReconnectSeconds.Maximum, Settings.NetworkReconnectIntervalSeconds));
+        _netTcpipPort.Value = Math.Max(_netTcpipPort.Minimum, Math.Min(_netTcpipPort.Maximum, Settings.NetworkTcpipPort));
+        _netInstallTimeout.Value = Math.Max(_netInstallTimeout.Minimum, Math.Min(_netInstallTimeout.Maximum, Settings.NetworkInstallTimeoutSeconds));
         UpdateResolved();
     }
 
@@ -340,6 +372,9 @@ public sealed class SettingsForm : Form
         Settings.AutoCanaryCount = (int)_canaryCount.Value;
         Settings.AutoUpdateLaunch = _chkAutoLaunch.Checked;
         Settings.AutoUpdateDryRun = _chkAutoDry.Checked;
+        Settings.NetworkReconnectIntervalSeconds = (int)_netReconnectSeconds.Value;
+        Settings.NetworkTcpipPort = (int)_netTcpipPort.Value;
+        Settings.NetworkInstallTimeoutSeconds = (int)_netInstallTimeout.Value;
 
         DialogResult = DialogResult.OK;
         Close();

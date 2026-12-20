@@ -1,6 +1,6 @@
 # 网络 ADB 设计（草案）
 
-> 状态：设计评审中，未实现。关联：`docs/ARCHITECTURE.md`、`docs/ROADMAP.md`（M2 运维增强）。
+> 状态：N1 已实现（1.3.0）；N2 / N3 设计保留。关联：`docs/ARCHITECTURE.md`、`docs/ROADMAP.md`、`README.md`。
 
 ## 1. 目标与边界
 
@@ -192,7 +192,7 @@ Online 每轮确认仍在 devices 中；失败计数仅在成功连接后清零
 
 | 阶段 | 范围 | 价值 |
 |---|---|---|
-| **N1（MVP）** | 目标持久化 + `NetworkAdbService` 自动重连 + 手动添加/批量粘贴 + USB 一键转无线 + 断开/切回 USB + 设备列表无线标识与 hwSerial 去重 + 超时设置 + 测试 | 覆盖主路径：「USB 初始化一次 → 之后无线自动重连」，可脱离线缆跑批量安装和自动更新 |
+| **N1（MVP）✅ 已实现** | 目标持久化 + `NetworkAdbService` 自动重连 + 手动添加/批量粘贴 + USB 一键转无线 + 断开/切回 USB + 设备列表无线标识与 hwSerial 去重 + 超时设置 + 测试 | 覆盖主路径：「USB 初始化一次 → 之后无线自动重连」，可脱离线缆跑批量安装和自动更新 |
 | **N2** | Android 11+ 无线调试配对 + `adb mdns services` 发现 + 端口轮换自动跟随 | 无需 USB 即可接入现代手机；自动跟上随机端口 |
 | **N3** | 局域网 5555 扫描批量发现 + 批量 USB 初始化（对多台 USB 设备依次 tcpip+connect） | 30+ 台首次部署省事 |
 

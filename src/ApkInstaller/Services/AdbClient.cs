@@ -5,17 +5,22 @@ using ApkInstaller.Models;
 namespace ApkInstaller.Services;
 
 /// <summary>
-/// adb.exe 进程封装。移植脚本的 get_devices / device_version_code / install_one / launch_app。
+/// adb.exe 进程封装。移植脚本的 get_devices / device_version_code / install_one / launch_app，
+/// 并包含网络 ADB（connect / disconnect / tcpip / usb / 读取 Wi‑Fi IP 与硬件序列号）能力。
 /// </summary>
-public sealed class AdbClient : IAdbClient
+public sealed class AdbClient : IAdbClient, INetworkAdbClient
 {
     private readonly string _adbExe;
     private readonly int _timeoutMs;
+    private readonly int _networkTimeoutMs;
+    private const int ConnectTimeoutMs = 8_000;
+    private const int ShortShellTimeoutMs = 12_000;
 
-    public AdbClient(string adbExe, int timeoutMs = 120_000)
+    public AdbClient(string adbExe, int timeoutMs = 120_000, int networkTimeoutMs = 300_000)
     {
         _adbExe = adbExe;
         _timeoutMs = timeoutMs;
+        _networkTimeoutMs = networkTimeoutMs;
     }
 
     public async Task<IReadOnlyList<DeviceInfo>> ListDevicesAsync(CancellationToken ct = default)
@@ -47,7 +52,9 @@ public sealed class AdbClient : IAdbClient
     public async Task<(bool Success, string Output)> InstallAsync(string serial, string apkPath, CancellationToken ct = default)
     {
         var args = $"-s {ProcessRunner.Quote(serial)} install -r {ProcessRunner.Quote(apkPath)}";
-        var (code, output) = await ProcessRunner.RunAsync(_adbExe, args, ct, _timeoutMs).ConfigureAwait(false);
+        // 无线链路更慢，网络设备单独使用更长的超时（默认 300 秒）
+        var timeout = NetworkAdbTarget.IsNetworkSerial(serial) ? _networkTimeoutMs : _timeoutMs;
+        var (code, output) = await ProcessRunner.RunAsync(_adbExe, args, ct, timeout).ConfigureAwait(false);
         var flat = Flatten(output);
         // adb 部分失败场景返回码为 0，故同时看输出里是否含 Failure
         var success = code == 0 && !flat.Contains("Failure", StringComparison.OrdinalIgnoreCase);
@@ -70,9 +77,112 @@ public sealed class AdbClient : IAdbClient
     public async Task<(string? Model, string? Android)> GetDevicePropsAsync(string serial, CancellationToken ct = default)
     {
         var s = ProcessRunner.Quote(serial);
-        var (_, modelOut) = await ProcessRunner.RunAsync(_adbExe, $"-s {s} shell getprop ro.product.model", ct, _timeoutMs).ConfigureAwait(false);
-        var (_, androidOut) = await ProcessRunner.RunAsync(_adbExe, $"-s {s} shell getprop ro.build.version.release", ct, _timeoutMs).ConfigureAwait(false);
+        var (_, modelOut) = await ProcessRunner.RunAsync(_adbExe, $"-s {s} shell getprop ro.product.model", ct, ShortShellTimeoutMs).ConfigureAwait(false);
+        var (_, androidOut) = await ProcessRunner.RunAsync(_adbExe, $"-s {s} shell getprop ro.build.version.release", ct, ShortShellTimeoutMs).ConfigureAwait(false);
         return (FirstLine(modelOut), FirstLine(androidOut));
+    }
+
+    // ---------- 网络 ADB ----------
+
+    public async Task<AdbCommandResult> ConnectAsync(string endpoint, CancellationToken ct = default)
+    {
+        try
+        {
+            var (code, output) = await ProcessRunner.RunAsync(_adbExe, $"connect {ProcessRunner.Quote(endpoint)}", ct, ConnectTimeoutMs).ConfigureAwait(false);
+            return AdbOutputParser.ParseConnect(code, output);
+        }
+        catch (TimeoutException)
+        {
+            return new AdbCommandResult(false, $"连接超时（{ConnectTimeoutMs / 1000} 秒）");
+        }
+    }
+
+    public async Task DisconnectAsync(string endpoint, CancellationToken ct = default)
+    {
+        try
+        {
+            await ProcessRunner.RunAsync(_adbExe, $"disconnect {ProcessRunner.Quote(endpoint)}", ct, ConnectTimeoutMs).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // 清理残留条目失败不影响后续流程
+        }
+    }
+
+    public async Task<AdbCommandResult> TcpipAsync(string serial, int port, CancellationToken ct = default)
+    {
+        try
+        {
+            var args = $"-s {ProcessRunner.Quote(serial)} tcpip {port}";
+            var (code, output) = await ProcessRunner.RunAsync(_adbExe, args, ct, ShortShellTimeoutMs).ConfigureAwait(false);
+            return AdbOutputParser.ParseTcpip(code, output);
+        }
+        catch (TimeoutException)
+        {
+            return new AdbCommandResult(false, $"开启 TCP 模式超时（{ShortShellTimeoutMs / 1000} 秒）");
+        }
+    }
+
+    public async Task<AdbCommandResult> UsbAsync(string serial, CancellationToken ct = default)
+    {
+        try
+        {
+            var args = $"-s {ProcessRunner.Quote(serial)} usb";
+            var (code, output) = await ProcessRunner.RunAsync(_adbExe, args, ct, ShortShellTimeoutMs).ConfigureAwait(false);
+            return AdbOutputParser.ParseUsb(code, output);
+        }
+        catch (TimeoutException)
+        {
+            return new AdbCommandResult(false, $"切回 USB 模式超时（{ShortShellTimeoutMs / 1000} 秒）");
+        }
+    }
+
+    public async Task<string?> GetWifiIpAsync(string serial, CancellationToken ct = default)
+    {
+        var s = ProcessRunner.Quote(serial);
+        try
+        {
+            var (_, addrOut) = await ProcessRunner.RunAsync(_adbExe, $"-s {s} shell ip -o -4 addr show", ct, ShortShellTimeoutMs).ConfigureAwait(false);
+            var ip = AdbOutputParser.ParseWifiIp(addrOut);
+            if (ip != null) return ip;
+
+            var (_, routeOut) = await ProcessRunner.RunAsync(_adbExe, $"-s {s} shell ip route get 8.8.8.8", ct, ShortShellTimeoutMs).ConfigureAwait(false);
+            ip = AdbOutputParser.ParseRouteSourceIp(routeOut);
+            if (ip != null) return ip;
+
+            var (_, propOut) = await ProcessRunner.RunAsync(_adbExe, $"-s {s} shell getprop dhcp.wlan0.ipaddress", ct, ShortShellTimeoutMs).ConfigureAwait(false);
+            var val = FirstLine(propOut);
+            return string.IsNullOrWhiteSpace(val) || val == "0.0.0.0" ? null : val;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<string?> GetHardwareSerialAsync(string serial, CancellationToken ct = default)
+    {
+        var s = ProcessRunner.Quote(serial);
+        try
+        {
+            var (_, out1) = await ProcessRunner.RunAsync(_adbExe, $"-s {s} shell getprop ro.serialno", ct, ShortShellTimeoutMs).ConfigureAwait(false);
+            var serialNo = FirstLine(out1);
+            if (!string.IsNullOrWhiteSpace(serialNo)) return serialNo;
+            var (_, out2) = await ProcessRunner.RunAsync(_adbExe, $"-s {s} shell getprop ro.boot.serialno", ct, ShortShellTimeoutMs).ConfigureAwait(false);
+            return FirstLine(out2);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static string? FirstLine(string s)

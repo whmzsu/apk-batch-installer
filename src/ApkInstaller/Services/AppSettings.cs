@@ -70,6 +70,21 @@ public sealed class AppSettings
     /// <summary>自动更新干跑：只记录会装/跳过什么，不真正安装、不写历史。</summary>
     public bool AutoUpdateDryRun { get; set; }
 
+    // ---- 网络 ADB ----
+
+    /// <summary>后台检查/重连已保存网络设备的间隔（秒）。</summary>
+    public int NetworkReconnectIntervalSeconds { get; set; } = 15;
+
+    /// <summary>「USB 一键转无线」默认使用的 adb tcpip 端口。</summary>
+    public int NetworkTcpipPort { get; set; } = 5555;
+
+    /// <summary>网络设备安装超时（秒）：无线链路比 USB 慢，单独放宽。</summary>
+    public int NetworkInstallTimeoutSeconds { get; set; } = 300;
+
+    /// <summary>网络设备列表文件（默认 exe 同目录 network-adb.json）。</summary>
+    [JsonIgnore]
+    public string ResolvedNetworkAdbFile => Path.Combine(AppContext.BaseDirectory, "network-adb.json");
+
     /// <summary>相对路径统一基于 exe 所在目录解析。</summary>
     public string ResolvePath(string path)
     {
@@ -134,6 +149,11 @@ public sealed class AppSettings
         if (AutoScheduleMinutes < 1) AutoScheduleMinutes = 30;
         if (AutoScheduleMinutes > 1440) AutoScheduleMinutes = 1440;
         if (AutoCanaryCount < 0) AutoCanaryCount = 0;
+        if (NetworkReconnectIntervalSeconds < 3) NetworkReconnectIntervalSeconds = 15;
+        if (NetworkReconnectIntervalSeconds > 3600) NetworkReconnectIntervalSeconds = 3600;
+        if (NetworkTcpipPort < 1 || NetworkTcpipPort > 65535) NetworkTcpipPort = 5555;
+        if (NetworkInstallTimeoutSeconds < 10) NetworkInstallTimeoutSeconds = 300;
+        if (NetworkInstallTimeoutSeconds > 3600) NetworkInstallTimeoutSeconds = 3600;
     }
 
     /// <summary>

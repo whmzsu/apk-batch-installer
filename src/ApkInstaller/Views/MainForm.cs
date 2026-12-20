@@ -23,6 +23,7 @@ public sealed class MainForm : Form
     private readonly DataGridView _historyGrid = new();
     private readonly ToolStripStatusLabel _statusLabel = new() { Text = "就绪" };
     private readonly Button _btnRefresh = new();
+    private readonly Button _btnNetwork = new();
     private readonly Button _btnScan = new();
     private readonly Button _btnSettings = new();
     private readonly ToolStripStatusLabel _statusHint = new() { ForeColor = Color.DimGray };
@@ -49,6 +50,12 @@ public sealed class MainForm : Form
 
     // 自动更新（M1.1）
     private AutoUpdateService? _autoUpdate;
+
+    // 网络 ADB（N1）
+    private NetworkAdbService? _networkAdb;
+    private bool _syncingNetworkRows;
+    private bool _networkSyncPending;
+    private readonly Dictionary<string, string> _usbHwCache = new(StringComparer.Ordinal);
 
     private bool _loadingSettings;
     private CancellationTokenSource? _cts;
@@ -80,16 +87,31 @@ public sealed class MainForm : Form
         AutoScaleMode = AutoScaleMode.Dpi;
 
         BuildUi();
+
+        // 网络设备服务：启动时立即加载 network-adb.json，首次显示后开始后台重连循环
+        _networkAdb = new NetworkAdbService(_settings.ResolvedNetworkAdbFile, BuildNetworkContext);
+        _networkAdb.Log += OnNetworkLog;
+        _networkAdb.Changed += OnNetworkChanged;
+
         ApplySettings(_settings, refresh: true);
 
         // 列宽自适应：窗体首次显示后按实际可用宽度分配，之后随窗口缩放保持比例
-        Shown += (_, _) => ApplyColumnWidths();
+        Shown += (_, _) =>
+        {
+            ApplyColumnWidths();
+            if (_networkAdb?.LoadWarning != null) LogLine(_networkAdb.LoadWarning, Color.Orange);
+            if (_networkAdb is { TargetCount: > 0 })
+                LogLine($"网络设备：已加载 {_networkAdb.TargetCount} 个保存的无线设备，后台自动重连", Color.DimGray);
+            _networkAdb?.Start();
+        };
         Resize += (_, _) => ApplyColumnWidths();
         // 关闭时停止自动更新轮询并取消手动任务（避免后台 adb 进程残留）
         FormClosed += (_, _) =>
         {
             _autoUpdate?.Dispose();
             _autoUpdate = null;
+            _networkAdb?.Dispose();
+            _networkAdb = null;
             _repoWatcher?.Dispose();
             _repoWatcher = null;
             try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
@@ -113,7 +135,8 @@ public sealed class MainForm : Form
     private void ApplySettingsCore(AppSettings settings, bool refresh)
     {
         _settings = settings;
-        _adb = new AdbClient(settings.ResolvedAdbPath);
+        // 网络设备安装链路更慢：给它单独的安装超时（默认 300 秒），USB 仍用 120 秒
+        _adb = new AdbClient(settings.ResolvedAdbPath, 120_000, Math.Max(10, settings.NetworkInstallTimeoutSeconds) * 1000);
         _parser = new ApkParser(settings.ResolvedAaptPath);
         _history = new HistoryService(settings.ResolvedHistoryFile);
         _apkDirs = settings.ResolvedApkDirectories.ToList();
@@ -223,21 +246,29 @@ public sealed class MainForm : Form
               (s.AutoUpdateDryRun ? " · 干跑" : "");
         var unauthorized = _deviceList.Items.Cast<ListViewItem>()
             .Count(i => i.Tag is DeviceInfo d && d.State == "unauthorized");
-        var hint = $"adb: {Path.GetFileName(s.ResolvedAdbPath)}   自动更新: {auto}   仓库自动刷新: {(s.AutoRefreshRepository ? "开" : "关")}" +
+        var netSaved = _networkAdb?.TargetCount ?? 0;
+        var netOnline = _deviceList.Items.Cast<ListViewItem>()
+            .Count(i => i.Tag is DeviceInfo d && d.IsOnline && NetworkAdbTarget.IsNetworkSerial(d.Serial));
+        var network = netSaved > 0 ? $"   无线设备: {netOnline} 在线/{netSaved} 已保存" : "";
+        var hint = $"adb: {Path.GetFileName(s.ResolvedAdbPath)}   自动更新: {auto}   仓库自动刷新: {(s.AutoRefreshRepository ? "开" : "关")}{network}" +
                    "   提示：拖入 APK 或拷入 APK 目录即入库，再勾选设备开始安装";
         if (unauthorized > 0)
             hint += $"   【未授权 {unauthorized} 台：请在手机/平板屏幕上点「允许 USB 调试」】";
         _statusHint.Text = hint;
     }
 
-    private static string DeviceStateText(string state) => state switch
+    private static string DeviceStateText(string state, string serial)
     {
-        "device" => "在线",
-        "unauthorized" => "未授权·点允许",
-        "offline" => "离线",
-        "no permissions" => "无权限",
-        _ => state,
-    };
+        var isNetwork = NetworkAdbTarget.IsNetworkSerial(serial);
+        return state switch
+        {
+            "device" => isNetwork ? "在线·无线" : "在线",
+            "unauthorized" => "未授权·点允许",
+            "offline" => isNetwork ? "离线·无线" : "离线",
+            "no permissions" => "无权限",
+            _ => isNetwork ? $"{state}·无线" : state,
+        };
+    }
 
     private ListViewItem CreateDeviceItem(DeviceInfo device, bool autoCheck)
     {
@@ -254,13 +285,22 @@ public sealed class MainForm : Form
     {
         item.Tag = device;
         while (item.SubItems.Count < 4) item.SubItems.Add("");
-        item.SubItems[1].Text = DeviceStateText(device.State);
+        var isNetwork = NetworkAdbTarget.IsNetworkSerial(device.Serial);
+        item.SubItems[1].Text = DeviceStateText(device.State, device.Serial);
         item.SubItems[2].Text = device.Model ?? "";
         item.SubItems[3].Text = device.AndroidVersion ?? "";
         if (device.State == "unauthorized")
         {
             item.ForeColor = Color.DarkOrange;
-            item.ToolTipText = UnauthorizedTip;
+            item.ToolTipText = isNetwork
+                ? $"网络设备 {device.Serial} 未授权：请在设备上确认调试授权，或重新用 USB 授权后再试。"
+                : UnauthorizedTip;
+        }
+        else if (isNetwork)
+        {
+            item.ForeColor = device.State == "offline" ? Color.Gray : SystemColors.ControlText;
+            item.ToolTipText = $"网络 ADB 设备：{device.Serial}（在「网络设备...」中管理连接、断开与自动重连）";
+            _loggedUnauthorized.Remove(device.Serial);
         }
         else
         {
@@ -291,7 +331,12 @@ public sealed class MainForm : Form
         {
             if (d.State != "unauthorized") continue;
             if (_loggedUnauthorized.Add(d.Serial))
-                LogLine($"设备 {d.Serial} 未授权：请在手机/平板屏幕上点「允许 USB 调试」（建议勾选「始终允许」），授权后会自动识别，无需重插", Color.DarkOrange);
+            {
+                var tip = NetworkAdbTarget.IsNetworkSerial(d.Serial)
+                    ? "请在设备上确认调试授权，或重新用 USB 授权后再试"
+                    : "请在手机/平板屏幕上点「允许 USB 调试」（建议勾选「始终允许」），授权后会自动识别，无需重插";
+                LogLine($"设备 {d.Serial} 未授权：{tip}", Color.DarkOrange);
+            }
         }
     }
 
@@ -323,6 +368,8 @@ public sealed class MainForm : Form
         UpsertDeviceRow(device, autoCheck: false);
         ReportUnauthorized(new[] { device });
         UpdateAutoStatus();
+        // USB 拔掉 / 状态变化后重新同步网络行（若之前因同设备插着 USB 被折叠，此时应恢复显示）
+        OnNetworkChanged();
     }
 
     private void OnAutoRunCompleted(AutoUpdateRunResult result)
@@ -338,6 +385,171 @@ public sealed class MainForm : Form
         SetStatus($"自动更新完成（{result.Reason}）：成功 {result.Ok} / 跳过 {result.Skip} / 失败 {result.Fail}" +
                   (result.StoppedAtCanary ? "（灰度拦截，已停止全量）" : ""));
         _tabs.Invalidate();
+    }
+
+    // ---------- 网络 ADB（N1） ----------
+
+    /// <summary>网络设备服务每轮 reconcile 使用的运行环境：读取当前 adb 实例与设置。</summary>
+    private NetworkAdbContext BuildNetworkContext()
+    {
+        var s = _settings;
+        return new NetworkAdbContext
+        {
+            Adb = _adb,
+            NetworkAdb = _adb,
+            IsBusy = _cts != null,
+            ReconnectInterval = TimeSpan.FromSeconds(Math.Max(3, s.NetworkReconnectIntervalSeconds)),
+            IgnoredSerials = s.IgnoredDeviceSerials.ToList(),
+        };
+    }
+
+    private void OnNetworkLog(AutoUpdateLogLevel level, string message)
+    {
+        if (IsDisposed) return;
+        var color = level switch
+        {
+            AutoUpdateLogLevel.Ok => Color.Green,
+            AutoUpdateLogLevel.Warn => Color.Orange,
+            AutoUpdateLogLevel.Error => Color.Red,
+            _ => Color.DodgerBlue,
+        };
+        LogLine($"[网络] {message}", color);
+    }
+
+    /// <summary>网络设备状态变化（后台线程）→ 切回 UI 线程增量同步设备列表里的无线行。</summary>
+    private async void OnNetworkChanged()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(OnNetworkChanged)); }
+            catch (InvalidOperationException) { /* 窗体尚未显示或已关闭 */ }
+            return;
+        }
+        if (_syncingNetworkRows)
+        {
+            _networkSyncPending = true;
+            return;
+        }
+        _syncingNetworkRows = true;
+        try
+        {
+            do
+            {
+                _networkSyncPending = false;
+                var devices = await _adb.ListDevicesAsync().ConfigureAwait(true);
+                FillNetworkProps(devices);
+                devices = await DeduplicateTransportsAsync(devices).ConfigureAwait(true);
+                SyncNetworkRows(devices);
+            } while (_networkSyncPending && !IsDisposed);
+        }
+        catch (Exception ex)
+        {
+            LogLine("刷新网络设备列表失败: " + ex.Message, Color.Red);
+        }
+        finally
+        {
+            _syncingNetworkRows = false;
+        }
+    }
+
+    /// <summary>网络设备的型号保存在 network-adb.json 里，列表刷新时补到行上（adb devices 不带型号）。</summary>
+    private void FillNetworkProps(IReadOnlyList<DeviceInfo> devices)
+    {
+        List<NetworkAdbTarget>? targets = null;
+        foreach (var d in devices)
+        {
+            if (!NetworkAdbTarget.IsNetworkSerial(d.Serial)) continue;
+            if (string.IsNullOrWhiteSpace(d.Model))
+            {
+                targets ??= _networkAdb?.GetTargets().ToList();
+                var t = targets?.FirstOrDefault(x =>
+                    string.Equals(x.Endpoint, d.Serial, StringComparison.OrdinalIgnoreCase));
+                if (t != null && !string.IsNullOrWhiteSpace(t.Model)) d.Model = t.Model;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 同一台设备同时插 USB 又连无线时，adb 会出现两行（USB 序列号 + ip:port）。
+    /// 用硬件序列号（ro.serialno）识别后折叠成一行，优先保留更稳更快的 USB 行。
+    /// </summary>
+    private async Task<IReadOnlyList<DeviceInfo>> DeduplicateTransportsAsync(IReadOnlyList<DeviceInfo> devices)
+    {
+        var targets = _networkAdb?.GetTargets();
+        if (targets == null || targets.Count == 0) return devices;
+        var netHw = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in targets)
+        {
+            if (!string.IsNullOrWhiteSpace(t.HwSerial)) netHw[t.Endpoint] = t.HwSerial!;
+        }
+        if (netHw.Count == 0) return devices;
+
+        var usbOnline = devices.Where(d => d.IsOnline && !NetworkAdbTarget.IsNetworkSerial(d.Serial)).ToList();
+        if (usbOnline.Count == 0) return devices;
+
+        var usbHw = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var u in usbOnline)
+        {
+            if (!_usbHwCache.TryGetValue(u.Serial, out var hw))
+            {
+                try { hw = await _adb.GetHardwareSerialAsync(u.Serial).ConfigureAwait(false); }
+                catch { hw = null; }
+                if (!string.IsNullOrWhiteSpace(hw)) _usbHwCache[u.Serial] = hw!;
+            }
+            if (!string.IsNullOrWhiteSpace(hw)) usbHw.Add(hw!);
+        }
+        if (usbHw.Count == 0) return devices;
+
+        return devices
+            .Where(d => !(NetworkAdbTarget.IsNetworkSerial(d.Serial)
+                          && netHw.TryGetValue(d.Serial, out var hw)
+                          && usbHw.Contains(hw)))
+            .ToList();
+    }
+
+    /// <summary>
+    /// 只更新设备列表里的网络设备行（增加/更新/移除），不动 USB 行与用户的勾选状态。
+    /// </summary>
+    private void SyncNetworkRows(IReadOnlyList<DeviceInfo> devices)
+    {
+        var ignored = new HashSet<string>(_settings.IgnoredDeviceSerials, StringComparer.Ordinal);
+        var netDevices = devices.Where(d => NetworkAdbTarget.IsNetworkSerial(d.Serial)).ToList();
+        var present = new HashSet<string>(netDevices.Select(d => d.Serial), StringComparer.OrdinalIgnoreCase);
+
+        _deviceList.BeginUpdate();
+        try
+        {
+            for (var i = _deviceList.Items.Count - 1; i >= 0; i--)
+            {
+                if (_deviceList.Items[i].Tag is DeviceInfo d &&
+                    NetworkAdbTarget.IsNetworkSerial(d.Serial) &&
+                    !present.Contains(d.Serial))
+                {
+                    _deviceList.Items.RemoveAt(i);
+                }
+            }
+            foreach (var d in netDevices)
+            {
+                if (ignored.Contains(d.Serial)) continue;
+                UpsertDeviceRow(d, autoCheck: true);
+            }
+        }
+        finally
+        {
+            _deviceList.EndUpdate();
+        }
+        ReportUnauthorized(netDevices);
+        UpdateAutoStatus();
+    }
+
+    private void OpenNetworkForm()
+    {
+        if (_networkAdb == null) return;
+        using var dlg = new NetworkAdbForm(_networkAdb, _adb, _settings.NetworkTcpipPort);
+        dlg.ShowDialog(this);
+        // 对话框关闭后兜底同步一次（防止最后一次 Changed 在关闭瞬间被丢弃）
+        OnNetworkChanged();
     }
 
     // ---------- 版本看板（M1.1）----------
@@ -711,11 +923,30 @@ public sealed class MainForm : Form
         _deviceList.Margin = new Padding(0);
         panel.Controls.Add(_deviceList, 0, 1);
 
+        var actionRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0),
+        };
+        actionRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+        actionRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+        actionRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
         _btnRefresh.Text = "刷新设备";
         _btnRefresh.Dock = DockStyle.Fill;
-        _btnRefresh.Margin = new Padding(0);
+        _btnRefresh.Margin = new Padding(0, 0, 4, 0);
         _btnRefresh.Click += (_, _) => RefreshDevices();
-        panel.Controls.Add(_btnRefresh, 0, 2);
+        actionRow.Controls.Add(_btnRefresh, 0, 0);
+
+        _btnNetwork.Text = "网络设备...";
+        _btnNetwork.Dock = DockStyle.Fill;
+        _btnNetwork.Margin = new Padding(0);
+        _btnNetwork.Click += (_, _) => OpenNetworkForm();
+        actionRow.Controls.Add(_btnNetwork, 1, 0);
+
+        panel.Controls.Add(actionRow, 0, 2);
         return panel;
     }
 
@@ -823,7 +1054,10 @@ public sealed class MainForm : Form
         menu.Items.Add(AddMenuItem("删除高亮设备（仅隐藏，不卸载）", IgnoreSelectedDevices, "selected"));
         menu.Items.Add(AddMenuItem("删除勾选设备（仅隐藏，不卸载）", IgnoreCheckedDevices, "checked"));
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(AddMenuItem("恢复已隐藏设备", RestoreHiddenDevices, "restore"));
+        var restoreItem = AddMenuItem("恢复已隐藏设备", RestoreHiddenDevices, "restore");
+        menu.Items.Add(restoreItem);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(AddMenuItem("添加/管理网络设备（IP + 端口）...", OpenNetworkForm, "always"));
         menu.Opening += (_, _) =>
         {
             var hasItems = _deviceList.Items.Count > 0;
@@ -839,11 +1073,11 @@ public sealed class MainForm : Form
                     "checked" => hasChecked,
                     "selected" => hasSelected,
                     "restore" => hasHidden,
+                    "always" => true,
                     _ => false,
                 };
             }
-            if (menu.Items[^1] is ToolStripMenuItem restore)
-                restore.Text = hasHidden ? $"恢复已隐藏设备（{_settings.IgnoredDeviceSerials.Count}）" : "恢复已隐藏设备";
+            restoreItem.Text = hasHidden ? $"恢复已隐藏设备（{_settings.IgnoredDeviceSerials.Count}）" : "恢复已隐藏设备";
         };
         _deviceList.ContextMenuStrip = menu;
     }
@@ -929,6 +1163,9 @@ public sealed class MainForm : Form
             if (_settings.IgnoredDeviceSerials.Contains(serial, StringComparer.Ordinal)) continue;
             _settings.IgnoredDeviceSerials.Add(serial);
             added++;
+            // 隐藏网络设备时同时停用自动重连（否则后台会继续重连并占用 adb）
+            if (NetworkAdbTarget.IsNetworkSerial(serial))
+                _networkAdb?.SetEnabled(serial, false);
         }
         if (added > 0) SaveSettingsQuietly();
 
@@ -954,8 +1191,11 @@ public sealed class MainForm : Form
     {
         var count = _settings.IgnoredDeviceSerials.Count;
         if (count == 0) return;
+        var restoredSerials = _settings.IgnoredDeviceSerials.ToList();
         _settings.IgnoredDeviceSerials.Clear();
         SaveSettingsQuietly();
+        // 被隐藏时停用的网络设备在此重新启用自动重连
+        _networkAdb?.RestoreHidden(restoredSerials);
         LogLine($"已恢复 {count} 台被隐藏的设备", Color.Green);
         SetStatus($"已恢复 {count} 台已隐藏设备");
         RefreshDevices();
@@ -1446,6 +1686,8 @@ public sealed class MainForm : Form
         try
         {
             var devices = _adb.ListDevicesAsync().GetAwaiter().GetResult();
+            FillNetworkProps(devices);
+            devices = DeduplicateTransportsAsync(devices).GetAwaiter().GetResult();
             // 已删除（隐藏）的设备刷新后仍不显示，可在右键菜单恢复
             var ignored = new HashSet<string>(_settings.IgnoredDeviceSerials, StringComparer.Ordinal);
             var visible = devices.Where(d => !ignored.Contains(d.Serial)).ToList();

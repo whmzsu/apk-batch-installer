@@ -1,5 +1,21 @@
 # 变更记录
 
+## [1.3.0] — 网络 ADB（N1）
+
+### 新增
+- **网络 ADB 服务**（`Services/NetworkAdbService` + `NetworkAdbContext` + `NetworkAdbStore` + `Models/NetworkAdbTarget`）：已保存网络设备存放在 exe 同目录 `network-adb.json`（原子写入，损坏自动备份 `.corrupt` 并按空列表启动）；后台每 `NetworkReconnectIntervalSeconds`（默认 15 秒）reconcile 已保存设备：不在线且已启用 → `adb connect`，失败按 5/10/20/40/60 秒退避，连续失败 3 次提示可能已重启；`offline` 残留先 `adb disconnect`；`unauthorized` 不重试；安装/卸载进行中让路；已隐藏或停用不重连；连接成功记录 `LastSeenUtc / HwSerial / Model`
+- **网络设备管理对话框**（`Views/NetworkAdbForm`，主界面设备面板新增「网络设备...」按钮，设备右键菜单也可打开）：
+  - **手动添加（IP + 端口）**：「添加设备」按钮立即保存并尝试连接；「批量添加」支持多行粘贴（每行 `ip:port`，不带端口用左侧端口，`#` 注释），逐行校验并汇总错误
+  - **USB 一键转无线**：选择在线 USB 设备与端口 → 确认安全提示 → 读取 Wi‑Fi IP / 硬件序列号 → `adb tcpip` → `adb connect`（重试 3 次）→ 保存并提示可拔线
+  - 已保存设备列表：勾选启用/停用自动重连、立即重连、断开（停用重连）、切回 USB 模式（`adb usb` 并停用重连）、移除（断开并删除记录）；显示地址、名称/型号、状态（在线/连接中/等待重试/未授权/已停用）、最后在线；悬停显示硬件序列号/型号/失败原因/下次重试时间
+- **`AdbClient` 网络能力**（新增 `INetworkAdbClient`）：`ConnectAsync` / `DisconnectAsync` / `TcpipAsync` / `UsbAsync` / `GetWifiIpAsync` / `GetHardwareSerialAsync`；新增 `AdbOutputParser` 纯函数解析 adb 输出（connect 失败时返回码也可能为 0，按文本判定；Wi‑Fi IP 优先 wlan/eth 并回退 `ip route get`、`getprop dhcp.wlan0.ipaddress`）
+- **主界面整合**：设备列表无线设备状态显示「在线·无线 / 离线·无线」、ToolTip 显示管理提示、型号从目标记录补齐；状态栏显示「无线设备: N 在线/M 已保存」；自动更新/监听/定时/灰度对无线设备直接生效；隐藏无线设备时停用自动重连、恢复隐藏时重新启用；同一设备同时 USB+无线在线时按硬件序列号折叠为一行（优先 USB）；网络设备安装超时单独默认 300 秒（`AdbClient` 按 serial 自动选择，USB 仍 120 秒）
+- **设置**：新增 `NetworkReconnectIntervalSeconds`（15）、`NetworkTcpipPort`（5555）、`NetworkInstallTimeoutSeconds`（300）并在设置页增加「网络 ADB」区块；`Normalize` 做范围钳制
+- 版本号 1.2.0 → 1.3.0
+
+### 测试
+- 新增 `NetworkAdbTests`（43 项）：地址解析/网络序列号识别、adb 输出解析（connect / tcpip / usb / Wi‑Fi IP / route src）、`NetworkAdbStore` 持久化/重复合并/损坏备份、`NetworkAdbService` 连接与元数据记录、退避 5/10/20/40/60 与成功重置、offline 残留清理、忙碌让路、停用不重连、未授权不重试、立即重连、断开/恢复隐藏、移除、切回 USB、USB 一键转无线成功/无 IP/tcpip 失败/连接重试 3 次/忙碌、设置默认值与钳制；测试 63 → 106 项全部通过
+
 ## [1.2.0] — M1.1 使用体验增补
 
 ### 新增
