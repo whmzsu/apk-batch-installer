@@ -29,6 +29,7 @@ Windows 原生 GUI 工具，通过 USB ADB 批量安装 APK 到多台安卓设�
 ├── tools/                      # 构建/发布辅助脚本
 ├── archive/                    # 归档：初版 Bash 脚本及样例数据（参考用）
 ├── apks/                       # 运行时：把要装的 APK 放这里（gitignore）
+├── apk-repository.json         # 运行时：APK 仓库条目与元数据缓存（gitignore）
 └── install-history.csv         # 运行时：安装历史（gitignore）
 ```
 
@@ -62,7 +63,11 @@ dotnet publish src/ApkInstaller -c Release -o publish
 
 ## M1 使用说明
 
-1. 把要装的 APK 放进 `apks/` 目录（或点"浏览"选目录）；也可以**直接从资源管理器把 .apk 拖进「APK 仓库」列表**——只记录路径、不移动文件，拖进来的路径保存在 `appsettings.json` 的 `ExtraApkPaths`，重启后仍在。右键列表可移除选中项或清空额外添加。勾选「扫描子目录」可递归扫描目录及拖入文件夹里的所有 .apk。
+1. **APK 仓库**由 exe 同目录的 `apk-repository.json` 维护，目录扫描和拖拽添加的条目一视同仁（首次启动会自动从当前 APK 目录导入一次，旧版 `ExtraApkPaths` 自动迁移过来）：
+   - **扫描目录**：只按当前选定目录同步目录来源条目（新增 / 更新 / 移除），不影响手动添加的 APK；勾选「扫描子目录」可递归。
+   - **拖拽添加**：从资源管理器把 `.apk` 文件或文件夹拖进「APK 仓库」，只记录路径不移动文件，增量写入仓库文件。
+   - **右键菜单**：「从仓库移除条目（保留文件）」或「删除条目并删除文件（永久，二次确认）」，两类条目都可操作；「刷新仓库」只校验文件存在并刷新变化过的元数据，不重新枚举目录。
+   - 仓库文件缓存包名/版本/大小，仅在文件大小或修改时间变化时才重新调用 aapt 解析。
 2. 插上 USB 设备（需开启 USB 调试并在设备上点"允许"），点"刷新设备"。
 3. 勾选目标设备和要装的 APK，设置并发数（默认 1 最稳）。
 4. 需要时勾选选项：强制重装 / 跳过版本检测 / 干跑预览 / 装完自启。
@@ -76,9 +81,9 @@ dotnet publish src/ApkInstaller -c Release -o publish
 - `adb.exe`：本机 `platform-tools`
 - `aapt.exe`：Android SDK build-tools
 
-程序会先自动探测常见安装位置（common_tools / Android SDK）。如果换机器后探测不到，点主界面右上角「设置」填写真实路径即可；留空表示恢复自动探测。设置页还会显示"当前解析"的实际路径，并可用「检测」按钮验证 adb/aapt 是否可执行。
+程序会先自动探测常见安装位置（common_tools / Android SDK）。如果换机器后探测不到，点主界面右上角「设置」填写真实路径即可；留空表示恢复自动探测。设置页还会显示"当前解析"的实际路径（含仓库文件位置），并可用「检测」按钮验证 adb/aapt 是否可执行。
 
-设置保存在 exe 同目录的 `appsettings.json`，也可以直接编辑该文件。
+设置保存在 exe 同目录的 `appsettings.json`，APK 仓库条目保存在同目录的 `apk-repository.json`，也可以直接编辑这些文件。
 
 ## 历史
 

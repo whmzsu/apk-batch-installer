@@ -14,6 +14,7 @@ public sealed class MainForm : Form
     private AdbClient _adb = null!;
     private ApkParser _parser = null!;
     private HistoryService _history = null!;
+    private ApkRepository _repo = null!;
 
     private readonly ListView _deviceList = new();
     private readonly ListView _apkList = new();
@@ -97,11 +98,11 @@ public sealed class MainForm : Form
         _chkNoVer.Checked = settings.SkipVersionCheck;
         _chkDry.Checked = settings.DryRun;
         _chkLaunch.Checked = settings.LaunchAfterInstall;
-        _statusHint.Text = $"adb: {Path.GetFileName(settings.ResolvedAdbPath)}   提示：先扫描 APK，再勾选设备，点开始安装";
+        _statusHint.Text = $"adb: {Path.GetFileName(settings.ResolvedAdbPath)}   提示：拖入 APK 或点「扫描目录」入库，再勾选设备开始安装";
 
         if (!refresh) return;
         RefreshDevices();
-        ScanApks();
+        LoadRepository();
     }
 
     private void OpenSettings()
@@ -184,12 +185,12 @@ public sealed class MainForm : Form
 
         var btnRescan = new Button
         {
-            Text = "重新扫描",
+            Text = "刷新仓库",
             Dock = DockStyle.Fill,
             AutoSize = false,
             Margin = new Padding(0, 0, 8, 0),
         };
-        btnRescan.Click += (_, _) => ScanApks();
+        btnRescan.Click += (_, _) => RefreshRepository();
         top.Controls.Add(btnRescan, 3, 0);
 
         _btnSettings.Text = "设置";
@@ -305,15 +306,16 @@ public sealed class MainForm : Form
         _chkRecursive.CheckedChanged += (_, _) =>
         {
             if (_loadingSettings) return;
-            _settings.Save();
-            ScanApks();
+            _settings.ScanSubdirectories = _chkRecursive.Checked;
+            SaveSettingsQuietly();
+            ScanDirectory();
         };
         actionRow.Controls.Add(_chkRecursive, 0, 0);
 
         _btnScan.Text = "扫描目录";
         _btnScan.Dock = DockStyle.Fill;
         _btnScan.Margin = new Padding(0);
-        _btnScan.Click += (_, _) => ScanApks();
+        _btnScan.Click += (_, _) => ScanDirectory();
         actionRow.Controls.Add(_btnScan, 1, 0);
 
         panel.Controls.Add(actionRow, 0, 2);
@@ -374,8 +376,7 @@ public sealed class MainForm : Form
                 _apkList.Columns[i].Text = i == _apkSortColumn
                     ? ApkHeaders[i] + (_apkSortAscending ? " ▲" : " ▼")
                     : ApkHeaders[i];
-            _apkList.ListViewItemSorter = new ApkListSorter(_apkSortColumn, _apkSortAscending);
-            _apkList.Sort();
+            ApplyApkSort();
         };
 
         // 支持把资源管理器里的 .apk 直接拖进仓库：只记录路径，不移动文件
@@ -387,16 +388,38 @@ public sealed class MainForm : Form
             if (e.Data?.GetData(DataFormats.FileDrop) is string[] drops) AddDroppedApks(drops);
         };
 
+        // ListView 右键默认不会选中光标下的条目，这里补上，避免菜单操作到之前的选中项
+        _apkList.MouseDown += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Right) return;
+            var hit = _apkList.GetItemAt(e.X, e.Y);
+            if (hit == null)
+            {
+                _apkList.SelectedItems.Clear();
+                return;
+            }
+            if (hit.Selected) return;
+            _apkList.SelectedItems.Clear();
+            hit.Selected = true;
+            hit.Focused = true;
+        };
+
         var menu = new ContextMenuStrip();
-        menu.Items.Add("移除选中的额外 APK", null, (_, _) => RemoveSelectedExtraApks());
-        menu.Items.Add("清空额外添加的 APK", null, (_, _) => ClearExtraApks());
+        menu.Items.Add("从仓库移除条目（保留文件）", null, (_, _) => RemoveSelectedEntries());
+        menu.Items.Add("删除条目并删除文件（永久）", null, (_, _) => DeleteSelectedApkFiles());
+        menu.Opening += (_, _) =>
+        {
+            var hasSelection = _apkList.SelectedItems.Count > 0;
+            foreach (ToolStripItem item in menu.Items) item.Enabled = hasSelection;
+        };
         _apkList.ContextMenuStrip = menu;
     }
 
     private void AddDroppedApks(IEnumerable<string> drops)
     {
-        var added = 0;
-        var dirFull = Path.GetFullPath(_apkDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (_repo == null) return;
+        var addedApks = new List<ApkInfo>();
+        var dirPrefix = GetDirectoryPrefix(_apkDir);
         foreach (var drop in drops)
         {
             IEnumerable<string> files;
@@ -411,59 +434,108 @@ public sealed class MainForm : Form
             foreach (var file in files)
             {
                 var full = Path.GetFullPath(file);
-                // 已在 APK 目录扫描范围内的不重复记录
-                if (full.StartsWith(dirFull, StringComparison.OrdinalIgnoreCase)) continue;
-                if (_settings.ExtraApkPaths.Any(p => string.Equals(p, full, StringComparison.OrdinalIgnoreCase))) continue;
-                _settings.ExtraApkPaths.Add(full);
-                added++;
+                // 位于当前选定的 APK 目录内则归目录管理，否则记为手动添加；仓库内一视同仁
+                var source = dirPrefix != null && full.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase)
+                    ? ApkSourceKind.Directory
+                    : ApkSourceKind.Manual;
+                var entry = _repo.TryAdd(full, source, _parser);
+                if (entry != null) addedApks.Add(entry.ToApkInfo());
             }
         }
 
-        if (added == 0)
+        if (addedApks.Count == 0)
         {
             LogLine("拖拽：没有新增 APK（不是 .apk 文件，或已在仓库中）", Color.DimGray);
             return;
         }
 
+        SaveRepositoryQuietly();
+
+        // 只插入新增项，不重扫目录
+        _apkList.BeginUpdate();
         try
         {
-            _settings.Save();
+            foreach (var apk in addedApks) _apkList.Items.Add(CreateApkItem(apk));
         }
-        catch (Exception ex)
+        finally
         {
-            LogLine("保存额外 APK 路径失败: " + ex.Message, Color.Red);
+            _apkList.EndUpdate();
+        }
+        _apks = _repo.Entries.Select(e => e.ToApkInfo()).ToList();
+        ApplyApkSort();
+        SetStatus($"已添加 {addedApks.Count} 个 APK 到仓库（共 {_repo.Count} 个）");
+        LogLine($"拖拽添加 {addedApks.Count} 个 APK 路径（不移动文件，仓库共 {_repo.Count} 个）", Color.Green);
+    }
+
+    private void RemoveSelectedEntries()
+    {
+        var selected = SelectedApkInfos();
+        if (selected.Count == 0)
+        {
+            LogLine("请先在 APK 列表里选中要移除的条目", Color.DimGray);
+            return;
+        }
+        var paths = selected.Select(a => a.Path).ToList();
+        var removed = _repo.Remove(paths);
+        if (removed == 0) return;
+        SaveRepositoryQuietly();
+        RemoveApkRows(paths);
+        SetStatus($"已从仓库移除 {removed} 个条目（文件保留，仓库剩 {_repo.Count} 个）");
+        LogLine($"已移除 {removed} 个 APK 条目（仅移除仓库记录，文件保留；目录内文件下次扫描目录会重新加入）", Color.Green);
+    }
+
+    private void DeleteSelectedApkFiles()
+    {
+        var selected = SelectedApkInfos();
+        if (selected.Count == 0)
+        {
+            LogLine("请先在 APK 列表里选中要删除的条目", Color.DimGray);
             return;
         }
 
-        ScanApks();
-        SetStatus($"已添加 {added} 个额外 APK（仅记录路径，未移动文件）");
-        LogLine($"拖拽添加 {added} 个 APK 路径（不移动文件）", Color.Green);
-    }
+        var preview = string.Join(Environment.NewLine, selected.Take(8).Select(a => a.Path));
+        if (selected.Count > 8) preview += $"{Environment.NewLine}... 等共 {selected.Count} 个文件";
+        var confirm = MessageBox.Show(this,
+            $"⚠️ 此操作非常危险，可能导致不可逆的数据丢失！{Environment.NewLine}{Environment.NewLine}" +
+            $"将永久删除磁盘上的以下 {selected.Count} 个 APK 文件（不进入回收站），并从仓库移除：{Environment.NewLine}" +
+            $"{preview}{Environment.NewLine}{Environment.NewLine}确定继续？",
+            "删除 APK 文件确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+        if (confirm != DialogResult.Yes) return;
 
-    private void RemoveSelectedExtraApks()
-    {
-        var paths = _apkList.SelectedItems.Cast<ListViewItem>()
-            .Select(i => i.Tag as ApkInfo).Where(a => a != null).Select(a => a!.Path).ToList();
-        var removed = _settings.ExtraApkPaths
-            .RemoveAll(p => paths.Any(x => string.Equals(x, p, StringComparison.OrdinalIgnoreCase)));
-        if (removed == 0)
+        var removedPaths = new List<string>();
+        var failures = new List<string>();
+        foreach (var apk in selected)
         {
-            LogLine("选中的 APK 来自目录扫描，不在额外添加列表里（下次扫描仍会出现）", Color.DimGray);
-            return;
+            try
+            {
+                if (File.Exists(apk.Path)) File.Delete(apk.Path);
+                removedPaths.Add(apk.Path);
+            }
+            catch (Exception ex)
+            {
+                failures.Add($"{apk.Name}: {ex.Message}");
+                LogLine($"删除文件失败 {apk.Path}: {ex.Message}", Color.Red);
+            }
         }
-        _settings.Save();
-        ScanApks();
-        LogLine($"已移除 {removed} 个额外 APK 路径", Color.Green);
-    }
 
-    private void ClearExtraApks()
-    {
-        if (_settings.ExtraApkPaths.Count == 0) return;
-        var count = _settings.ExtraApkPaths.Count;
-        _settings.ExtraApkPaths.Clear();
-        _settings.Save();
-        ScanApks();
-        LogLine($"已清空 {count} 个额外 APK 路径", Color.Green);
+        if (removedPaths.Count > 0)
+        {
+            _repo.Remove(removedPaths);
+            SaveRepositoryQuietly();
+            RemoveApkRows(removedPaths);
+        }
+
+        if (failures.Count > 0)
+        {
+            MessageBox.Show(this,
+                "以下文件删除失败（对应条目已保留）：" + Environment.NewLine + string.Join(Environment.NewLine, failures),
+                "删除失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        if (removedPaths.Count > 0)
+        {
+            SetStatus($"已删除 {removedPaths.Count} 个 APK 文件（仓库剩 {_repo.Count} 个）");
+            LogLine($"已删除 {removedPaths.Count} 个 APK 文件及其仓库条目", Color.Green);
+        }
     }
 
     private void SetupTaskPanel(Panel parent)
@@ -555,10 +627,10 @@ public sealed class MainForm : Form
         _dirBox.Text = _apkDir;
         _settings.ApkDirectory = _apkDir;
         SaveSettingsQuietly();
-        ScanApks();
+        ScanDirectory();
     }
 
-    /// <summary>把输入框里手填/切换的 APK 目录写回配置并重扫。</summary>
+    /// <summary>把输入框里手填/切换的 APK 目录写回配置，并按扫描范围同步当前目录。</summary>
     private void ApplyDirectoryFromBox()
     {
         var text = _dirBox.Text.Trim();
@@ -576,7 +648,7 @@ public sealed class MainForm : Form
         _dirBox.Text = _apkDir;
         _settings.ApkDirectory = _apkDir;
         SaveSettingsQuietly();
-        ScanApks();
+        ScanDirectory();
     }
 
     private void SaveSettingsQuietly()
@@ -608,46 +680,199 @@ public sealed class MainForm : Form
         }
     }
 
-    private void ScanApks()
+    /// <summary>加载仓库文件（不再每次启动全量扫描目录；首次无仓库文件时从 APK 目录导入一次）。</summary>
+    private void LoadRepository()
     {
+        var repoPath = _settings.ResolvedRepositoryFile;
+        var repoExisted = File.Exists(repoPath);
+        _repo = new ApkRepository(repoPath);
+
+        var pruned = 0;
+        var refreshed = 0;
+        var changed = false;
         try
         {
-            var source = new LocalDirectoryApkSource(_apkDir, _chkRecursive.Checked);
-            var paths = source.ListApksAsync().GetAwaiter().GetResult().ToList();
-            // 合并拖拽进来的额外路径（文件可能已被删除，扫描时自动忽略）
-            foreach (var extra in _settings.ExtraApkPaths)
-            {
-                if (File.Exists(extra) && extra.EndsWith(".apk", StringComparison.OrdinalIgnoreCase))
-                    paths.Add(extra);
-            }
-            paths = paths.Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
-            _apks = paths.Select(_parser.Parse).ToList();
-            _apkList.Items.Clear();
-            foreach (var apk in _apks)
-            {
-                var item = new ListViewItem(apk.Name) { Tag = apk, Checked = true };
-                item.SubItems.Add(apk.PackageName ?? "(解析失败)");
-                item.SubItems.Add(apk.VersionName ?? "");
-                item.SubItems.Add(apk.VersionCode?.ToString() ?? "");
-                item.SubItems.Add(apk.SizeText);
-                _apkList.Items.Add(item);
-            }
-            // 重新扫描/拖拽后保持当前排序
-            if (_apkSortColumn >= 0)
-            {
-                _apkList.ListViewItemSorter = new ApkListSorter(_apkSortColumn, _apkSortAscending);
-                _apkList.Sort();
-            }
-            var extraCount = _settings.ExtraApkPaths.Count(File.Exists);
-            SetStatus($"已扫描 {_apks.Count} 个 APK（目录 {_apkDir}，拖拽添加 {extraCount}）");
-            LoadHistory();
+            var result = _repo.Load(_parser);
+            pruned = result.Pruned;
+            refreshed = result.Refreshed;
+            changed = result.Changed;
         }
         catch (Exception ex)
         {
-            LogLine("扫描 APK 失败: " + ex.Message, Color.Red);
+            LogLine("读取 APK 仓库文件失败，已按空仓库启动: " + ex.Message, Color.Red);
+            _repo = new ApkRepository(repoPath);
+        }
+
+        // 兼容旧版：把 appsettings.json 里的 ExtraApkPaths 迁移进仓库文件
+        if (_settings.ExtraApkPaths.Count > 0)
+        {
+            var legacy = _repo.ImportManual(_settings.ExtraApkPaths, _parser);
+            if (legacy > 0)
+            {
+                changed = true;
+                LogLine($"已将 {legacy} 个旧版额外 APK 路径迁移到仓库文件", Color.Green);
+            }
+            _settings.ExtraApkPaths.Clear();
+            SaveSettingsQuietly();
+        }
+
+        // 首次使用（还没有仓库文件）：从当前 APK 目录导入一次，之后完全以仓库文件为准
+        if (!repoExisted)
+        {
+            var first = _repo.SyncDirectory(_apkDir, _chkRecursive.Checked, _parser);
+            if (first.Changed)
+            {
+                changed = true;
+                LogLine($"首次使用：已从 APK 目录导入 {first.Added} 个 APK（{_apkDir}）", Color.DodgerBlue);
+            }
+        }
+
+        if (changed) SaveRepositoryQuietly();
+        RefreshApkView();
+        LoadHistory();
+        var msg = $"仓库已加载 {_repo.Count} 个 APK";
+        if (pruned > 0) msg += $"，清理失效 {pruned} 个";
+        if (refreshed > 0) msg += $"，更新 {refreshed} 个";
+        SetStatus(msg);
+        if (pruned > 0) LogLine($"仓库清理了 {pruned} 个文件已不存在的条目", Color.DimGray);
+    }
+
+    /// <summary>「扫描目录」：只按当前选定目录同步目录来源条目，手动添加的条目不受影响。</summary>
+    private void ScanDirectory()
+    {
+        if (_repo == null) return;
+        if (!Directory.Exists(_apkDir))
+        {
+            LogLine("APK 目录不存在: " + _apkDir, Color.Red);
+            SetStatus("APK 目录不存在");
+            return;
+        }
+        try
+        {
+            var r = _repo.SyncDirectory(_apkDir, _chkRecursive.Checked, _parser);
+            if (r.Changed) SaveRepositoryQuietly();
+            RefreshApkView();
+            SetStatus($"扫描目录完成：仓库共 {_repo.Count} 个 APK（新增 {r.Added} / 更新 {r.Updated} / 移除 {r.Removed}）");
+            LogLine($"扫描目录 {_apkDir}：新增 {r.Added}、更新 {r.Updated}、移除 {r.Removed}，仓库共 {_repo.Count} 个 APK", Color.DodgerBlue);
+        }
+        catch (Exception ex)
+        {
+            LogLine("扫描 APK 目录失败: " + ex.Message, Color.Red);
+            SetStatus("扫描目录失败");
         }
     }
+
+    /// <summary>「刷新仓库」：校验所有条目文件是否存在、重解析变化过的文件；不重新枚举目录、不恢复已移除的条目。</summary>
+    private void RefreshRepository()
+    {
+        if (_repo == null) return;
+        try
+        {
+            var r = _repo.Refresh(_parser);
+            if (r.Changed) SaveRepositoryQuietly();
+            RefreshApkView();
+            SetStatus($"仓库已刷新：共 {_repo.Count} 个 APK（更新 {r.Updated} / 移除失效 {r.Removed}）");
+            LogLine($"刷新仓库：更新 {r.Updated}、移除失效 {r.Removed}，当前 {_repo.Count} 个 APK", Color.DodgerBlue);
+        }
+        catch (Exception ex)
+        {
+            LogLine("刷新仓库失败: " + ex.Message, Color.Red);
+        }
+    }
+
+    private void RefreshApkView()
+    {
+        var hadItems = _apkList.Items.Count > 0;
+        var checkedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (hadItems)
+        {
+            foreach (ListViewItem item in _apkList.CheckedItems)
+                if (item.Tag is ApkInfo a) checkedPaths.Add(a.Path);
+        }
+
+        _apks = _repo.Entries.Select(e => e.ToApkInfo()).ToList();
+        _apkList.BeginUpdate();
+        try
+        {
+            _apkList.Items.Clear();
+            foreach (var apk in _apks)
+            {
+                var item = CreateApkItem(apk);
+                if (hadItems)
+                    item.Checked = checkedPaths.Contains(apk.Path);
+                _apkList.Items.Add(item);
+            }
+        }
+        finally
+        {
+            _apkList.EndUpdate();
+        }
+        ApplyApkSort();
+    }
+
+    private static ListViewItem CreateApkItem(ApkInfo apk)
+    {
+        var item = new ListViewItem(apk.Name) { Tag = apk, Checked = true };
+        item.SubItems.Add(apk.PackageName ?? "(解析失败)");
+        item.SubItems.Add(apk.VersionName ?? "");
+        item.SubItems.Add(apk.VersionCode?.ToString() ?? "");
+        item.SubItems.Add(apk.SizeText);
+        return item;
+    }
+
+    private void ApplyApkSort()
+    {
+        if (_apkSortColumn < 0) return;
+        _apkList.ListViewItemSorter = new ApkListSorter(_apkSortColumn, _apkSortAscending);
+        _apkList.Sort();
+    }
+
+    private void RemoveApkRows(IEnumerable<string> paths)
+    {
+        var set = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+        _apkList.BeginUpdate();
+        try
+        {
+            for (var i = _apkList.Items.Count - 1; i >= 0; i--)
+            {
+                if (_apkList.Items[i].Tag is ApkInfo a && set.Contains(a.Path))
+                    _apkList.Items.RemoveAt(i);
+            }
+        }
+        finally
+        {
+            _apkList.EndUpdate();
+        }
+        _apks = _repo.Entries.Select(e => e.ToApkInfo()).ToList();
+    }
+
+    private void SaveRepositoryQuietly()
+    {
+        try { _repo.Save(); }
+        catch (Exception ex) { LogLine("保存 APK 仓库失败: " + ex.Message, Color.Red); }
+    }
+
+    private static string? GetDirectoryPrefix(string directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory)) return null;
+        try
+        {
+            return Path.GetFullPath(directory)
+                       .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                   + Path.DirectorySeparatorChar;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private List<ApkInfo> SelectedApkInfos() =>
+        _apkList.SelectedItems.Cast<ListViewItem>()
+            .Select(i => i.Tag as ApkInfo)
+            .Where(a => a != null)
+            .Select(a => a!)
+            .ToList();
 
     private List<DeviceInfo> SelectedDevices() =>
         _deviceList.CheckedItems.Cast<ListViewItem>()

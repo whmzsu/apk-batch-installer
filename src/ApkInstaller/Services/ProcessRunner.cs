@@ -40,7 +40,7 @@ internal static class ProcessRunner
         var errTask = proc.StandardError.ReadToEndAsync();
 
         // ConfigureAwait(false)：避免 continuation 捕获 UI 的 SynchronizationContext。
-        // 构造函数里的 RefreshDevices/ScanApks 用 GetAwaiter().GetResult() 同步阻塞，
+        // 构造函数里的 RefreshDevices/LoadRepository 用 GetAwaiter().GetResult() 同步阻塞，
         // 若 continuation 回到 UI 线程而消息循环尚未启动（Application.Run 之前），会死锁。
         try
         {

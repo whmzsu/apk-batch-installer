@@ -22,6 +22,7 @@ public class AppSettingsTests : IDisposable
             ApkDirectory = @"D:\devices\apks-current",
             ScanSubdirectories = true,
             ExtraApkPaths = new List<string> { @"D:\extra\a.apk" },
+            RepositoryFile = "my-apk-repository.json",
             Jobs = 4,
             ForceReinstall = true,
         };
@@ -44,6 +45,7 @@ public class AppSettingsTests : IDisposable
         Assert.False(clone.ForceReinstall);
         // 设置页通过 Clone 编辑：APK 目录与额外路径必须保留且互不影响
         Assert.Equal(@"D:\devices\apks-current", clone.ApkDirectory);
+        Assert.Equal("my-apk-repository.json", clone.RepositoryFile);
         Assert.True(clone.ScanSubdirectories);
         Assert.Single(original.ExtraApkPaths);
         Assert.Equal(2, clone.ExtraApkPaths.Count);

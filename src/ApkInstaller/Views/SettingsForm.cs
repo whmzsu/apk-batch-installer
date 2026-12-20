@@ -148,6 +148,7 @@ public sealed class SettingsForm : Form
         AdbPath = _adbPath.Text.Trim(),
         AaptPath = _aaptPath.Text.Trim(),
         ApkDirectory = Settings.ApkDirectory,
+        RepositoryFile = Settings.RepositoryFile,
         HistoryFile = _historyPath.Text.Trim(),
         Jobs = (int)_jobs.Value,
     };
@@ -158,7 +159,8 @@ public sealed class SettingsForm : Form
         var nl = Environment.NewLine;
         _resolved.Text = $"adb: {p.ResolvedAdbPath}{nl}" +
                          $"aapt: {p.ResolvedAaptPath}{nl}" +
-                         $"历史: {p.ResolvedHistoryFile}";
+                         $"历史: {p.ResolvedHistoryFile}{nl}" +
+                         $"仓库: {p.ResolvedRepositoryFile}";
     }
 
     private void BrowseFile(TextBox box, string filter)

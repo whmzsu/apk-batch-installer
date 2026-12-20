@@ -4,6 +4,9 @@
 
 ### 新增
 - 初始化 .NET 8 WinForms 工程骨架（solution / src / tests / docs / tools / archive）
+- APK 仓库独立文件持久化（`Models/ApkRepositoryEntry` + `Services/ApkRepository`）：条目统一存入 exe 同目录 `apk-repository.json`（路径、来源 Directory/Manual、大小/修改时间与包名/版本缓存），文件未变化时命中缓存不再调用 aapt；首次启动自动从当前 APK 目录导入一次，旧版 `appsettings.json` 的 `ExtraApkPaths` 自动迁移；启动/保存设置只加载仓库文件，不再全量扫描
+- 「扫描目录」只同步当前选定目录的目录来源条目（新增/更新/移除），手动添加条目不受影响；顶部「重新扫描」改为「刷新仓库」：仅校验失效文件并刷新变化元数据，不重新枚举目录、不恢复已移除条目
+- 拖拽添加/移除仓库条目改为增量更新列表并写仓库文件，不再触发全量扫描；右键菜单统一为「从仓库移除条目（保留文件）」和「删除条目并删除文件（永久，二次确认）」，目录来源与手动添加条目一视同仁；ListView 右键先选中光标下条目
 - 数据模型：DeviceInfo / ApkInfo / InstallResult / InstallOptions / InstallSummary
 - 服务接口：IAdbClient / IApkParser / IApkSource
 - 服务实现：AdbClient / ApkParser / LocalDirectoryApkSource / InstallService / HistoryService / ProcessRunner / AppSettings
@@ -18,6 +21,7 @@
 - 归档初版 Bash 脚本与样例历史数据
 
 ### 修复
+- 设置页保存/APK 仓库增删触发不必要的全量扫描与元数据重解析：改为仓库驱动，只在目录扫描时同步目录条目、只解析新增/变化文件
 - 高 DPI 缩放支持：`SetHighDpiMode` 调用顺序错误（原在 `EnableVisualStyles` 之后，被运行时忽略），改为前置并升级到 `PerMonitorV2`
 - 窗体设 `AutoScaleMode = Dpi`，控件布局/列宽随缩放自适应
 - 移除硬编码字号（微软雅黑 9F / Consolas 9F），改为继承系统字体，避免高缩放下文字偏小

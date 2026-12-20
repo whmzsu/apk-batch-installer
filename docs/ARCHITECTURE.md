@@ -32,6 +32,7 @@ UI 层       Views/          设备面板 / APK 仓库 / 任务控制 / 日志�
 
 - `DeviceInfo`：serial、state、model、androidVersion
 - `ApkInfo`：path、packageName、versionCode、versionName、launchActivity
+- `ApkRepositoryEntry`：仓库文件条目（path、来源 Directory/Manual、大小与元数据缓存）；由 `ApkRepository` 维护 `apk-repository.json`
 - `InstallResult`：serial、apkName、status（Ok/Skip/Fail/Will）、message、timestamp
 
 `InstallStatus` 的四种状态与脚本输出口径一致：Ok=装成功，Skip=同版本跳过，Fail=失败，Will=干跑预览。
