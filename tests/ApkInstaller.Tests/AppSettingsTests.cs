@@ -19,6 +19,9 @@ public class AppSettingsTests : IDisposable
         {
             AdbPath = @"C:\tools\adb.exe",
             AaptPath = @"C:\tools\aapt.exe",
+            ApkDirectory = @"D:\devices\apks-current",
+            ScanSubdirectories = true,
+            ExtraApkPaths = new List<string> { @"D:\extra\a.apk" },
             Jobs = 4,
             ForceReinstall = true,
         };
@@ -33,10 +36,16 @@ public class AppSettingsTests : IDisposable
         var clone = original.Clone();
         clone.Jobs = 8;
         clone.ForceReinstall = false;
+        clone.ExtraApkPaths.Add(@"D:\extra\b.apk");
 
         Assert.Equal(4, original.Jobs);
         Assert.True(original.ForceReinstall);
         Assert.Equal(8, clone.Jobs);
         Assert.False(clone.ForceReinstall);
+        // 设置页通过 Clone 编辑：APK 目录与额外路径必须保留且互不影响
+        Assert.Equal(@"D:\devices\apks-current", clone.ApkDirectory);
+        Assert.True(clone.ScanSubdirectories);
+        Assert.Single(original.ExtraApkPaths);
+        Assert.Equal(2, clone.ExtraApkPaths.Count);
     }
 }

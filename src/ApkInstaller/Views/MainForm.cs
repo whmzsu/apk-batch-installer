@@ -106,6 +106,8 @@ public sealed class MainForm : Form
 
     private void OpenSettings()
     {
+        // 设置对话框会整体克隆并写回配置，先把当前目录同步进去，避免确定后被旧值覆盖
+        _settings.ApkDirectory = _apkDir;
         using var dlg = new SettingsForm(_settings);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
@@ -161,6 +163,13 @@ public sealed class MainForm : Form
 
         _dirBox.Dock = DockStyle.Fill;
         _dirBox.Margin = new Padding(0, 0, 8, 0);
+        _dirBox.Leave += (_, _) => ApplyDirectoryFromBox();
+        _dirBox.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            ApplyDirectoryFromBox();
+        };
         top.Controls.Add(_dirBox, 1, 0);
 
         var btnBrowse = new Button
@@ -544,7 +553,36 @@ public sealed class MainForm : Form
         if (dlg.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath)) return;
         _apkDir = dlg.SelectedPath;
         _dirBox.Text = _apkDir;
+        _settings.ApkDirectory = _apkDir;
+        SaveSettingsQuietly();
         ScanApks();
+    }
+
+    /// <summary>把输入框里手填/切换的 APK 目录写回配置并重扫。</summary>
+    private void ApplyDirectoryFromBox()
+    {
+        var text = _dirBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(text)) { _dirBox.Text = _apkDir; return; }
+        var resolved = _settings.ResolvePath(text);
+        if (string.Equals(resolved, _apkDir, StringComparison.OrdinalIgnoreCase)) return;
+        if (!Directory.Exists(resolved))
+        {
+            LogLine("APK 目录不存在: " + text, Color.Red);
+            SetStatus("APK 目录不存在");
+            _dirBox.Text = _apkDir;
+            return;
+        }
+        _apkDir = resolved;
+        _dirBox.Text = _apkDir;
+        _settings.ApkDirectory = _apkDir;
+        SaveSettingsQuietly();
+        ScanApks();
+    }
+
+    private void SaveSettingsQuietly()
+    {
+        try { _settings.Save(); }
+        catch (Exception ex) { LogLine("保存设置失败: " + ex.Message, Color.Red); }
     }
 
     private void RefreshDevices()
