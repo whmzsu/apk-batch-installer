@@ -21,6 +21,7 @@ public sealed class AutoUpdateService : IDisposable
 
     private readonly HashSet<string> _knownOnline = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTime> _pendingSince = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _lastStates = new(StringComparer.Ordinal);
     private DateTime? _lastScheduleRun;
 
     private CancellationTokenSource? _cts;
@@ -44,6 +45,12 @@ public sealed class AutoUpdateService : IDisposable
 
     /// <summary>发现新接入的在线设备（防抖等待期间触发，可能在后台线程触发）。</summary>
     public event Action<DeviceInfo>? DeviceDetected;
+
+    /// <summary>
+    /// 任一设备状态出现/变化（在线 / 未授权 / 离线）时触发一次，可能在后台线程触发。
+    /// 供界面实时显示未授权设备并提示「在手机上点允许」。
+    /// </summary>
+    public event Action<DeviceInfo>? DeviceStateChanged;
 
     /// <summary>一轮自动更新推送完成。</summary>
     public event Action<AutoUpdateRunResult>? RunCompleted;
@@ -124,14 +131,19 @@ public sealed class AutoUpdateService : IDisposable
         {
             _knownOnline.Clear();
             _pendingSince.Clear();
+            _lastStates.Clear();
             _lastScheduleRun = null;
             return;
         }
 
         var ignored = new HashSet<string>(ctx.IgnoredSerials, StringComparer.Ordinal);
         var devices = await ctx.Adb.ListDevicesAsync(ct).ConfigureAwait(false);
-        var online = devices.Where(d => d.IsOnline && !ignored.Contains(d.Serial)).ToList();
+        var visible = devices.Where(d => !ignored.Contains(d.Serial)).ToList();
+        var online = visible.Where(d => d.IsOnline).ToList();
         var onlineSerials = new HashSet<string>(online.Select(d => d.Serial), StringComparer.Ordinal);
+
+        // 设备状态镜像（含未授权/离线）：新增或状态变化时通知界面刷新行与提示
+        EmitStateChanges(visible);
 
         var watchDue = new List<DeviceInfo>();
         if (ctx.WatchEnabled)
@@ -291,6 +303,19 @@ public sealed class AutoUpdateService : IDisposable
             $"自动更新完成：成功 {ok} / 跳过 {skip} / 失败 {fail}" + (stoppedAtCanary ? "（灰度拦截，已停止全量）" : ""));
         RunCompleted?.Invoke(result);
         return result;
+    }
+
+    private void EmitStateChanges(IReadOnlyList<DeviceInfo> visible)
+    {
+        var current = new HashSet<string>(visible.Select(d => d.Serial), StringComparer.Ordinal);
+        foreach (var gone in _lastStates.Keys.Where(s => !current.Contains(s)).ToList())
+            _lastStates.Remove(gone);
+        foreach (var device in visible)
+        {
+            if (_lastStates.TryGetValue(device.Serial, out var previous) && previous == device.State) continue;
+            _lastStates[device.Serial] = device.State;
+            DeviceStateChanged?.Invoke(device);
+        }
     }
 
     private void EmitLog(AutoUpdateLogLevel level, string message) => Log?.Invoke(level, message);

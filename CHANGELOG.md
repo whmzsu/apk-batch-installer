@@ -1,5 +1,17 @@
 # 变更记录
 
+## [1.2.0] — M1.1 使用体验增补
+
+### 新增
+- **APK 目录变动自动刷新仓库**（`Services/RepositoryWatcher` + `AppSettings.AutoRefreshRepository`，默认开）：对已配置的 APK 目录（按「扫描子目录」递归）挂 `FileSystemWatcher`，`.apk` 新增/修改/删除/重命名事件经 1.5 秒防抖后，按当前目录做一次 `SyncDirectories` 增量同步并刷新界面与仓库文件；非 APK 文件变动忽略；删除子目录等整体变动也会同步；安装进行中触发的变动延后到安装结束再同步；设置页「默认选项」新增开关
+- **安装失败原因记录**（`Services/InstallFailureDiagnoser`）：失败结果的 Message 在 adb 原始输出后追加「原因：……；建议：……」，覆盖 `INSTALL_FAILED_*` / `INSTALL_PARSE_FAILED_*` 常用错误码（签名不一致、版本降级、存储不足、架构不匹配、系统限制 USB 安装、用户取消、校验超时等）以及设备离线/未授权/找不到/超时/连接中断等连接类问题；未收录错误码保留原码提示；日志、统计「失败明细」、历史 CSV「详情」同步带出
+- **未授权设备提示**：设备列表状态列显示「在线 / 未授权·点允许 / 离线」，未授权行橙色高亮 + 鼠标悬停说明（提示在手机/平板上点「允许 USB 调试」并勾选「始终允许」），每台只写一次日志，刷新完成状态栏与常驻状态栏提示未授权台数；`AutoUpdateService` 新增 `DeviceStateChanged` 事件，监听/定时轮询时自动把未授权/离线设备及其后续状态变化同步到设备列表（授权后自动变为在线并进入防抖更新，无需手动刷新）
+- 设备列表列宽调整为 序列号 140 / 状态 140 / 型号 75 / Android 55（比例自适应）
+- 版本号 1.1.0 → 1.2.0
+
+### 测试
+- 新增 `RepositoryWatcherTests`（新增 .apk 触发、非 APK 忽略、临时文件重命名为 .apk 触发）、`InstallFailureDiagnoserTests`（14 项映射/兜底/保留原文）、`InstallServiceTests` 失败消息含原因建议、`AutoUpdateServiceTests` 未授权状态只通知一次且状态变化再通知、`AppSettingsTests` 自动刷新默认值与持久化；测试 43 → 63 项全部通过
+
 ## [1.1.0] — M1.1 自动更新
 
 ### 新增

@@ -122,6 +122,21 @@ public class InstallServiceTests
     }
 
     [Fact]
+    public async Task Failure_RecordsDiagnosedReasonInMessage()
+    {
+        var adb = new FakeAdb();
+        adb.FailOn.Add(("D2", "app.apk"));
+        var svc = MakeService(adb, MakeApk("app.apk"));
+
+        var summary = await svc.RunAsync(Devices, new InstallOptions());
+
+        var msg = summary.Failures[0].Message;
+        Assert.Contains("INSTALL_FAILED_TEST", msg);   // 保留 adb 原始输出
+        Assert.Contains("原因：", msg);                 // 追加人话原因
+        Assert.Contains("建议：", msg);
+    }
+
+    [Fact]
     public async Task Failure_DoesNotBlockOtherTasks()
     {
         var adb = new FakeAdb();

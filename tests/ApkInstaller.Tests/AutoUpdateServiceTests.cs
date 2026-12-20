@@ -146,6 +146,33 @@ public class AutoUpdateServiceTests
     }
 
     [Fact]
+    public async Task UnauthorizedDevice_EmitsStateChangeOnce_AndAgainOnTransition()
+    {
+        var now = new DateTime(2026, 1, 1, 12, 0, 0);
+        var adb = new FakeAdb();
+        var apks = new[] { Apk("app.apk") };
+        var ctx = MakeContext(adb, apks);
+        using var svc = new AutoUpdateService(() => ctx, () => false, () => now);
+        var events = new List<string>();
+        svc.DeviceStateChanged += d => events.Add($"{d.Serial}:{d.State}");
+
+        adb.Devices.Add(new DeviceInfo { Serial = "U1", State = "unauthorized" });
+        await svc.PollOnceAsync();
+        await svc.PollOnceAsync();                 // 状态未变，不重复通知
+        Assert.Equal(new[] { "U1:unauthorized" }, events);
+        Assert.Empty(adb.InstallCalls);
+
+        adb.Devices[0] = Online("U1");             // 手机上点了「允许」→ 状态变为 device
+        await svc.PollOnceAsync();
+        Assert.Equal(new[] { "U1:unauthorized", "U1:device" }, events);
+        Assert.Empty(adb.InstallCalls);            // 进入防抖等待，尚未安装
+
+        now = now.AddSeconds(6);
+        await svc.PollOnceAsync();
+        Assert.Single(adb.InstallCalls);
+    }
+
+    [Fact]
     public async Task Watch_SkipsIgnoredDevices()
     {
         var now = new DateTime(2026, 1, 1, 12, 0, 0);

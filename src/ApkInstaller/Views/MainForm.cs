@@ -58,6 +58,12 @@ public sealed class MainForm : Form
     private ListViewColumnSizer? _apkSizer;
     private int _apkSortColumn = -1;
     private bool _apkSortAscending = true;
+    private RepositoryWatcher? _repoWatcher;
+    private bool _repoRescanPending;
+    private readonly HashSet<string> _loggedUnauthorized = new(StringComparer.Ordinal);
+    private const string UnauthorizedTip =
+        "设备未授权：请在手机/平板屏幕上点「允许 USB 调试」（建议勾选「始终允许」）。" +
+        "授权后会自动识别，无需重插。";
     private static readonly string[] ApkHeaders = { "APK 文件", "包名", "版本名", "versionCode", "大小", "绝对路径" };
 
     public MainForm()
@@ -84,6 +90,8 @@ public sealed class MainForm : Form
         {
             _autoUpdate?.Dispose();
             _autoUpdate = null;
+            _repoWatcher?.Dispose();
+            _repoWatcher = null;
             try { _cts?.Cancel(); } catch (ObjectDisposedException) { }
         };
     }
@@ -123,6 +131,7 @@ public sealed class MainForm : Form
         if (!refresh) return;
         RefreshDevices();
         LoadRepository();
+        RestartRepositoryWatcher();
         RestartAutoUpdate();
     }
 
@@ -187,6 +196,7 @@ public sealed class MainForm : Form
                 _ => Color.Black,
             });
         service.DeviceDetected += OnAutoDeviceDetected;
+        service.DeviceStateChanged += OnAutoDeviceStateChanged;
         service.RunCompleted += OnAutoRunCompleted;
 
         _autoUpdate = service;
@@ -211,7 +221,78 @@ public sealed class MainForm : Form
             : string.Join(" + ", parts) +
               (s.AutoCanaryCount > 0 ? $" · 灰度 {s.AutoCanaryCount} 台" : "") +
               (s.AutoUpdateDryRun ? " · 干跑" : "");
-        _statusHint.Text = $"adb: {Path.GetFileName(s.ResolvedAdbPath)}   自动更新: {auto}   提示：拖入 APK 或点「扫描目录」入库，再勾选设备开始安装";
+        var unauthorized = _deviceList.Items.Cast<ListViewItem>()
+            .Count(i => i.Tag is DeviceInfo d && d.State == "unauthorized");
+        var hint = $"adb: {Path.GetFileName(s.ResolvedAdbPath)}   自动更新: {auto}   仓库自动刷新: {(s.AutoRefreshRepository ? "开" : "关")}" +
+                   "   提示：拖入 APK 或拷入 APK 目录即入库，再勾选设备开始安装";
+        if (unauthorized > 0)
+            hint += $"   【未授权 {unauthorized} 台：请在手机/平板屏幕上点「允许 USB 调试」】";
+        _statusHint.Text = hint;
+    }
+
+    private static string DeviceStateText(string state) => state switch
+    {
+        "device" => "在线",
+        "unauthorized" => "未授权·点允许",
+        "offline" => "离线",
+        "no permissions" => "无权限",
+        _ => state,
+    };
+
+    private ListViewItem CreateDeviceItem(DeviceInfo device, bool autoCheck)
+    {
+        var item = new ListViewItem(device.Serial) { Checked = autoCheck && device.IsOnline };
+        item.SubItems.Add("");
+        item.SubItems.Add("");
+        item.SubItems.Add("");
+        ApplyDeviceItem(item, device);
+        return item;
+    }
+
+    /// <summary>统一刷新设备行的状态文字/颜色/提示（未授权橙色并带指导提示）。</summary>
+    private void ApplyDeviceItem(ListViewItem item, DeviceInfo device)
+    {
+        item.Tag = device;
+        while (item.SubItems.Count < 4) item.SubItems.Add("");
+        item.SubItems[1].Text = DeviceStateText(device.State);
+        item.SubItems[2].Text = device.Model ?? "";
+        item.SubItems[3].Text = device.AndroidVersion ?? "";
+        if (device.State == "unauthorized")
+        {
+            item.ForeColor = Color.DarkOrange;
+            item.ToolTipText = UnauthorizedTip;
+        }
+        else
+        {
+            item.ForeColor = device.State == "offline" ? Color.Gray : SystemColors.ControlText;
+            item.ToolTipText = device.State == "offline" ? "设备离线：检查 USB 线/接口，或重新插拔" : "";
+            _loggedUnauthorized.Remove(device.Serial);
+        }
+    }
+
+    /// <summary>增量插入/更新设备行（不重置其他行勾选）。</summary>
+    private void UpsertDeviceRow(DeviceInfo device, bool autoCheck)
+    {
+        if (_settings.IgnoredDeviceSerials.Contains(device.Serial, StringComparer.Ordinal)) return;
+        foreach (ListViewItem existing in _deviceList.Items)
+        {
+            if (existing.Tag is not DeviceInfo d || !string.Equals(d.Serial, device.Serial, StringComparison.Ordinal)) continue;
+            ApplyDeviceItem(existing, device);
+            if (device.IsOnline && autoCheck && !existing.Checked) existing.Checked = true;
+            return;
+        }
+        _deviceList.Items.Add(CreateDeviceItem(device, autoCheck));
+    }
+
+    /// <summary>未授权设备：每台只写一次日志，明确提示在设备屏幕上点「允许 USB 调试」。</summary>
+    private void ReportUnauthorized(IEnumerable<DeviceInfo> devices)
+    {
+        foreach (var d in devices)
+        {
+            if (d.State != "unauthorized") continue;
+            if (_loggedUnauthorized.Add(d.Serial))
+                LogLine($"设备 {d.Serial} 未授权：请在手机/平板屏幕上点「允许 USB 调试」（建议勾选「始终允许」），授权后会自动识别，无需重插", Color.DarkOrange);
+        }
     }
 
     /// <summary>监听模式发现新设备：增量加入设备列表（不重置用户已有勾选）。</summary>
@@ -224,22 +305,24 @@ public sealed class MainForm : Form
             catch (InvalidOperationException) { }
             return;
         }
-        if (_settings.IgnoredDeviceSerials.Contains(device.Serial, StringComparer.Ordinal)) return;
+        UpsertDeviceRow(device, autoCheck: true);
+        ReportUnauthorized(new[] { device });
+        UpdateAutoStatus();
+    }
 
-        foreach (ListViewItem existing in _deviceList.Items)
+    /// <summary>自动更新轮询发现设备出现或状态变化（在线/未授权/离线）：刷新对应行并提示未授权。</summary>
+    private void OnAutoDeviceStateChanged(DeviceInfo device)
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
         {
-            if (existing.Tag is DeviceInfo d && string.Equals(d.Serial, device.Serial, StringComparison.Ordinal))
-            {
-                existing.SubItems[1].Text = device.State;
-                if (device.IsOnline && !existing.Checked) existing.Checked = true;
-                return;
-            }
+            try { BeginInvoke(new Action(() => OnAutoDeviceStateChanged(device))); }
+            catch (InvalidOperationException) { }
+            return;
         }
-        var item = new ListViewItem(device.Serial) { Tag = device, Checked = device.IsOnline };
-        item.SubItems.Add(device.State);
-        item.SubItems.Add(device.Model ?? "");
-        item.SubItems.Add(device.AndroidVersion ?? "");
-        _deviceList.Items.Add(item);
+        UpsertDeviceRow(device, autoCheck: false);
+        ReportUnauthorized(new[] { device });
+        UpdateAutoStatus();
     }
 
     private void OnAutoRunCompleted(AutoUpdateRunResult result)
@@ -663,6 +746,7 @@ public sealed class MainForm : Form
             if (_loadingSettings) return;
             _settings.ScanSubdirectories = _chkRecursive.Checked;
             SaveSettingsQuietly();
+            RestartRepositoryWatcher();
             ScanDirectories();
         };
         actionRow.Controls.Add(_chkRecursive, 0, 0);
@@ -702,11 +786,12 @@ public sealed class MainForm : Form
         _deviceList.CheckBoxes = true;
         _deviceList.FullRowSelect = true;
         _deviceList.MultiSelect = true;
-        _deviceList.Columns.Add("序列号", 170);
-        _deviceList.Columns.Add("状态", 70);
-        _deviceList.Columns.Add("型号", 90);
-        _deviceList.Columns.Add("Android", 60);
-        _deviceSizer = new ListViewColumnSizer(_deviceList, new[] { 170, 70, 90, 60 });
+        _deviceList.ShowItemToolTips = true;
+        _deviceList.Columns.Add("序列号", 140);
+        _deviceList.Columns.Add("状态", 140);
+        _deviceList.Columns.Add("型号", 75);
+        _deviceList.Columns.Add("Android", 55);
+        _deviceSizer = new ListViewColumnSizer(_deviceList, new[] { 140, 140, 75, 55 });
 
         // 右键先选中光标下的行，与 APK 列表行为一致
         _deviceList.MouseDown += (_, e) =>
@@ -1291,7 +1376,63 @@ public sealed class MainForm : Form
         _dirBox.Text = string.Join(Environment.NewLine, _apkDirs);
         _settings.ApkDirectories = _apkDirs.ToList();
         SaveSettingsQuietly();
+        RestartRepositoryWatcher();
         ScanDirectories();
+    }
+
+    // ---------- APK 目录变动自动刷新仓库 ----------
+
+    /// <summary>按当前 APK 目录/递归设置重建目录监听；设置在设置页切换后也会经 ApplySettings 走到这里。</summary>
+    private void RestartRepositoryWatcher()
+    {
+        _repoWatcher?.Dispose();
+        _repoWatcher = null;
+        if (!_settings.AutoRefreshRepository) return;
+        var dirs = _apkDirs.Where(Directory.Exists).ToList();
+        if (dirs.Count == 0) return;
+        _repoWatcher = new RepositoryWatcher(dirs, _settings.ScanSubdirectories);
+        _repoWatcher.Changed += OnRepositoryDirectoryChanged;
+        if (_repoWatcher.WatchedCount > 0)
+            LogLine($"仓库自动刷新：已监听 {_repoWatcher.WatchedCount} 个 APK 目录，拷入/替换/删除 APK 后自动同步", Color.DimGray);
+    }
+
+    /// <summary>目录监听回调（线程池线程）→ 切回 UI 线程做仓库同步；安装进行中则延后到安装结束。</summary>
+    private void OnRepositoryDirectoryChanged()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(OnRepositoryDirectoryChanged)); }
+            catch (InvalidOperationException) { /* 含 ObjectDisposedException（窗体已释放） */ }
+            return;
+        }
+        if (_cts != null)
+        {
+            _repoRescanPending = true;
+            return;
+        }
+        SyncRepositoryFromWatcher();
+    }
+
+    /// <summary>目录变动后按当前目录做一次增量同步（新增/更新/移除），有变化才刷新界面并记录日志。</summary>
+    private void SyncRepositoryFromWatcher()
+    {
+        if (_repo == null) return;
+        var dirs = _apkDirs.Where(Directory.Exists).ToList();
+        if (dirs.Count == 0) return;
+        try
+        {
+            var r = _repo.SyncDirectories(dirs, _settings.ScanSubdirectories, _parser);
+            if (r.Added == 0 && r.Updated == 0 && r.Removed == 0) return;
+            SaveRepositoryQuietly();
+            RefreshApkView();
+            SetStatus($"APK 目录有变动，已自动刷新仓库：新增 {r.Added} / 更新 {r.Updated} / 移除 {r.Removed}（共 {_repo.Count} 个 APK）");
+            LogLine($"自动刷新仓库（目录文件变动）：新增 {r.Added}、更新 {r.Updated}、移除 {r.Removed}，仓库共 {_repo.Count} 个 APK", Color.DodgerBlue);
+        }
+        catch (Exception ex)
+        {
+            LogLine("自动刷新仓库失败: " + ex.Message, Color.Red);
+        }
     }
 
     private void SaveSettingsQuietly()
@@ -1309,17 +1450,22 @@ public sealed class MainForm : Form
             var ignored = new HashSet<string>(_settings.IgnoredDeviceSerials, StringComparer.Ordinal);
             var visible = devices.Where(d => !ignored.Contains(d.Serial)).ToList();
             var hiddenCount = devices.Count - visible.Count;
-            _deviceList.Items.Clear();
-            foreach (var d in visible)
+            _deviceList.BeginUpdate();
+            try
             {
-                var item = new ListViewItem(d.Serial) { Tag = d, Checked = d.IsOnline };
-                item.SubItems.Add(d.State);
-                item.SubItems.Add(d.Model ?? "");
-                item.SubItems.Add(d.AndroidVersion ?? "");
-                _deviceList.Items.Add(item);
+                _deviceList.Items.Clear();
+                foreach (var d in visible) _deviceList.Items.Add(CreateDeviceItem(d, autoCheck: true));
             }
+            finally
+            {
+                _deviceList.EndUpdate();
+            }
+            ReportUnauthorized(visible);
+            var unauthorized = visible.Count(d => d.State == "unauthorized");
             SetStatus($"设备刷新完成：{visible.Count(d => d.IsOnline)} 台在线 / {visible.Count} 台已连接" +
+                      (unauthorized > 0 ? $"，{unauthorized} 台未授权（请在手机/平板屏幕上点「允许 USB 调试」）" : "") +
                       (hiddenCount > 0 ? $"（已隐藏 {hiddenCount} 台）" : ""));
+            UpdateAutoStatus();
         }
         catch (Exception ex)
         {
@@ -1644,6 +1790,11 @@ public sealed class MainForm : Form
             _cts = null;
             cts?.Dispose();
             SetBusy(false);
+            if (_repoRescanPending && !IsDisposed)
+            {
+                _repoRescanPending = false;
+                SyncRepositoryFromWatcher();
+            }
         }
     }
 

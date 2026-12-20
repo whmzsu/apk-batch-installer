@@ -88,6 +88,23 @@ public class AppSettingsTests : IDisposable
     }
 
     [Fact]
+    public void AutoRefreshRepository_DefaultsTrue_AndPersists()
+    {
+        var s = new AppSettings();
+        Assert.True(s.AutoRefreshRepository);
+
+        s.AutoRefreshRepository = false;
+        s.Save(_tempFile);
+        var loaded = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_tempFile))!;
+        Assert.False(loaded.AutoRefreshRepository);
+
+        // 旧配置文件没有该字段时默认开启
+        File.WriteAllText(_tempFile, "{\"Jobs\": 2}");
+        var legacy = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_tempFile))!;
+        Assert.True(legacy.AutoRefreshRepository);
+    }
+
+    [Fact]
     public void AutoUpdateSettings_ArePersisted_AndClampedByNormalize()
     {
         var original = new AppSettings

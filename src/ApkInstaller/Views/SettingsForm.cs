@@ -20,6 +20,7 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _chkNoVer = new();
     private readonly CheckBox _chkDry = new();
     private readonly CheckBox _chkLaunch = new();
+    private readonly CheckBox _chkAutoRefresh = new();
     private readonly CheckBox _chkWatch = new();
     private readonly CheckBox _chkSchedule = new();
     private readonly CheckBox _chkAutoLaunch = new();
@@ -38,7 +39,7 @@ public sealed class SettingsForm : Form
 
         Text = "设置";
         Width = 700;
-        Height = 820;
+        Height = 880;
         MinimumSize = new Size(620, 560);
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -53,7 +54,7 @@ public sealed class SettingsForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 3,
-            RowCount = 22,
+            RowCount = 23,
             Padding = new Padding(12),
             AutoScroll = true,
         };
@@ -64,8 +65,8 @@ public sealed class SettingsForm : Form
         root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         for (var i = 0; i < root.RowCount; i++)
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
-        root.RowStyles[20].Height = 110F; // 当前解析可能包含长路径，需要足够高度 + 自动换行
-        root.RowStyles[21].Height = 44F;
+        root.RowStyles[21].Height = 110F; // 当前解析可能包含长路径，需要足够高度 + 自动换行
+        root.RowStyles[22].Height = 44F;
 
         AddRow(root, 0, "adb.exe 路径:", _adbPath,
             MakeButton("浏览...", (_, _) => BrowseFile(_adbPath, "adb.exe|adb.exe|可执行文件 (*.exe)|*.exe|所有文件|*.*")));
@@ -97,6 +98,8 @@ public sealed class SettingsForm : Form
         AddRow(root, 9, "", _chkNoVer, null);
         AddRow(root, 10, "", _chkDry, null);
         AddRow(root, 11, "", _chkLaunch, null);
+        _chkAutoRefresh.Text = "APK 目录有变化时自动刷新仓库（拷入/替换/删除 APK 立即同步）";
+        AddRow(root, 12, "", _chkAutoRefresh, null);
 
         // ---- 自动更新（M1.1）----
         var autoHeader = new Label
@@ -107,19 +110,19 @@ public sealed class SettingsForm : Form
             Font = new Font(Control.DefaultFont, FontStyle.Bold),
             AutoSize = false,
         };
-        AddRow(root, 12, "", autoHeader, null);
+        AddRow(root, 13, "", autoHeader, null);
 
         _chkWatch.Text = "监听模式：插入设备后自动检查并更新（同版本跳过，不自动降级/回滚）";
         _chkWatch.Dock = DockStyle.Fill;
-        AddRow(root, 13, "", _chkWatch, null);
+        AddRow(root, 14, "", _chkWatch, null);
 
         _pollSeconds.Minimum = 1;
         _pollSeconds.Maximum = 3600;
-        AddRow(root, 14, "监听轮询(秒):", _pollSeconds, null);
+        AddRow(root, 15, "监听轮询(秒):", _pollSeconds, null);
 
         _debounceSeconds.Minimum = 0;
         _debounceSeconds.Maximum = 600;
-        AddRow(root, 15, "插入后等待(秒):", _debounceSeconds,
+        AddRow(root, 16, "插入后等待(秒):", _debounceSeconds,
             new Label { Text = "等设备授权/就绪", AutoSize = true, ForeColor = Color.DimGray, TextAlign = ContentAlignment.MiddleLeft });
 
         _chkSchedule.Text = "启用定时检查：每";
@@ -128,17 +131,17 @@ public sealed class SettingsForm : Form
         _scheduleMinutes.Maximum = 1440;
         _scheduleMinutes.Width = 70;
         var scheduleFlow = MakeFlow(_chkSchedule, _scheduleMinutes, new Label { Text = "分钟（检查全部在线设备）", AutoSize = true, Margin = new Padding(4, 6, 0, 0) });
-        AddRow(root, 16, "定时窗口:", scheduleFlow, null);
+        AddRow(root, 17, "定时窗口:", scheduleFlow, null);
 
         _canaryCount.Minimum = 0;
         _canaryCount.Maximum = 1000;
-        AddRow(root, 17, "灰度每批(台):", _canaryCount,
+        AddRow(root, 18, "灰度每批(台):", _canaryCount,
             new Label { Text = "0=不启用；先推 N 台，全成再推剩余", AutoSize = true, ForeColor = Color.DimGray, TextAlign = ContentAlignment.MiddleLeft });
 
         _chkAutoLaunch.Text = "自动更新装完启动 App";
-        AddRow(root, 18, "", _chkAutoLaunch, null);
+        AddRow(root, 19, "", _chkAutoLaunch, null);
         _chkAutoDry.Text = "自动更新干跑（只记录，不真正安装）";
-        AddRow(root, 19, "", _chkAutoDry, null);
+        AddRow(root, 20, "", _chkAutoDry, null);
 
         // 用只读多行 TextBox 而非 Label：Label 在 AutoSize=false 时超长文本会被裁掉，
         // TextBox 支持自动换行，长路径能完整显示。
@@ -149,7 +152,7 @@ public sealed class SettingsForm : Form
         _resolved.BackColor = SystemColors.Control;
         _resolved.ForeColor = Color.DimGray;
         _resolved.ScrollBars = ScrollBars.Vertical;
-        AddRow(root, 20, "当前解析:", _resolved, null);
+        AddRow(root, 21, "当前解析:", _resolved, null);
 
         _btnOk.Text = "确定";
         _btnOk.Width = 88;
@@ -168,7 +171,7 @@ public sealed class SettingsForm : Form
         buttons.Controls.Add(_btnOk);
         buttons.Controls.Add(_btnCancel);
         buttonHost.Controls.Add(buttons);
-        AddRow(root, 21, "", buttonHost, null);
+        AddRow(root, 22, "", buttonHost, null);
 
         AcceptButton = _btnOk;
         CancelButton = _btnCancel;
@@ -190,6 +193,7 @@ public sealed class SettingsForm : Form
         _chkNoVer.Checked = Settings.SkipVersionCheck;
         _chkDry.Checked = Settings.DryRun;
         _chkLaunch.Checked = Settings.LaunchAfterInstall;
+        _chkAutoRefresh.Checked = Settings.AutoRefreshRepository;
         _chkWatch.Checked = Settings.AutoWatchEnabled;
         _pollSeconds.Value = Math.Max(_pollSeconds.Minimum, Math.Min(_pollSeconds.Maximum, Settings.WatchIntervalSeconds));
         _debounceSeconds.Value = Math.Max(_debounceSeconds.Minimum, Math.Min(_debounceSeconds.Maximum, Settings.AutoWatchDebounceSeconds));
@@ -327,6 +331,7 @@ public sealed class SettingsForm : Form
         Settings.SkipVersionCheck = _chkNoVer.Checked;
         Settings.DryRun = _chkDry.Checked;
         Settings.LaunchAfterInstall = _chkLaunch.Checked;
+        Settings.AutoRefreshRepository = _chkAutoRefresh.Checked;
         Settings.AutoWatchEnabled = _chkWatch.Checked;
         Settings.WatchIntervalSeconds = (int)_pollSeconds.Value;
         Settings.AutoWatchDebounceSeconds = (int)_debounceSeconds.Value;

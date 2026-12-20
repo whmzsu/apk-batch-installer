@@ -89,7 +89,7 @@ public sealed class InstallService
                     Serial = "?",
                     ApkName = "?",
                     Status = InstallStatus.Fail,
-                    Message = $"内部错误: {ex.Message}",
+                    Message = InstallFailureDiagnoser.Enrich($"内部错误: {ex.Message}"),
                 };
             }
 
@@ -163,6 +163,9 @@ public sealed class InstallService
                 message += $" (自启失败: {ex.Message})";
             }
         }
+
+        // 失败：原始 adb 输出 + 诊断说明（原因 / 建议），随结果进日志、统计失败明细与历史 CSV
+        if (!success) message = InstallFailureDiagnoser.Enrich(message);
 
         return new InstallResult
         {

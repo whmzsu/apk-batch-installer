@@ -25,6 +25,9 @@ public sealed class AppSettings
     /// <summary>是否递归扫描 APK 目录的子目录。</summary>
     public bool ScanSubdirectories { get; set; }
 
+    /// <summary>APK 目录里文件有变动（拷入/替换/删除 APK）时自动同步仓库，免去手动点「刷新仓库」。</summary>
+    public bool AutoRefreshRepository { get; set; } = true;
+
     /// <summary>旧版拖拽额外 APK 路径；首次加载时会自动迁移进仓库文件（RepositoryFile）。</summary>
     public List<string> ExtraApkPaths { get; set; } = new();
 
