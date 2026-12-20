@@ -37,6 +37,8 @@ public sealed class MainForm : Form
     private CancellationTokenSource? _cts;
     private IReadOnlyList<ApkInfo> _apks = Array.Empty<ApkInfo>();
     private string _apkDir;
+    private ListViewColumnSizer? _deviceSizer;
+    private ListViewColumnSizer? _apkSizer;
 
     public MainForm()
     {
@@ -59,6 +61,16 @@ public sealed class MainForm : Form
         _dirBox.Text = _apkDir;
         RefreshDevices();
         ScanApks();
+
+        // 列宽自适应：窗体首次显示后按实际可用宽度分配，之后随窗口缩放保持比例
+        Shown += (_, _) => ApplyColumnWidths();
+        Resize += (_, _) => ApplyColumnWidths();
+    }
+
+    private void ApplyColumnWidths()
+    {
+        _deviceSizer?.Apply();
+        _apkSizer?.Apply();
     }
 
     private void BuildUi()
@@ -108,9 +120,10 @@ public sealed class MainForm : Form
             RowCount = 1,
             Padding = new Padding(10, 6, 10, 6),
         };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 300F));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 340F));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        // 三列用百分比：窗口缩放时各栏同比伸缩，列的自动缩放才看得到效果
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28F));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32F));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40F));
         grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
         grid.Controls.Add(BuildDevicePanel(), 0, 0);
         grid.Controls.Add(BuildApkPanel(), 1, 0);
@@ -227,6 +240,7 @@ public sealed class MainForm : Form
         _deviceList.Columns.Add("状态", 70);
         _deviceList.Columns.Add("型号", 90);
         _deviceList.Columns.Add("Android", 60);
+        _deviceSizer = new ListViewColumnSizer(_deviceList, new[] { 170, 70, 90, 60 });
     }
 
     private void SetupApkList()
@@ -239,6 +253,7 @@ public sealed class MainForm : Form
         _apkList.Columns.Add("包名", 170);
         _apkList.Columns.Add("版本名", 70);
         _apkList.Columns.Add("versionCode", 80);
+        _apkSizer = new ListViewColumnSizer(_apkList, new[] { 150, 170, 70, 80 });
     }
 
     private void SetupTaskPanel(Panel parent)

@@ -21,6 +21,7 @@
 - adb/aapt 找不到：GUI 进程不继承 Git Bash PATH 且 `~/bin/adb` 是 shell 脚本无法直接执行；`AppSettings` 增加真实 exe 自动探测（common_tools/SDK 常见位置），状态栏显示实际 adb
 - 启动卡死：构造函数同步调用 adb 触发 sync-over-async + SynchronizationContext 死锁（窗口无法创建）；`ProcessRunner`/`AdbClient` 全链路加 `ConfigureAwait(false)`，实测窗口正常显示
 - 控件重叠：顶部栏绝对定位使标签被输入框盖住、面板 `Padding+Dock=Top` 标题使标题与内容表头/“任务控制”与“选项”重叠；顶部栏改 TableLayoutPanel（AutoSize+百分比列），面板标题改独立行（标题行/内容行/按钮行分离）。实例化真实 MainForm 反射校验各控件坐标无重叠
+- 列宽自适应：设备/APK 列表列宽改为按面板可用宽度等比分配（新增 `ListViewColumnSizer`），撑满面板无横向滚动条；用户拖动列分隔线后记住新比例，窗口缩放时保持。三栏布局从固定宽度改百分比（28/32/40），使窗口缩放时各栏同比伸缩
 
 ### 设计
 - 补 `IApkSource` 抽象（安装源扩展点），架构文档新增「扩展性边界」一节
