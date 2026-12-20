@@ -1,4 +1,3 @@
-using System;
 using System.Windows.Forms;
 
 namespace ApkInstaller;
@@ -13,8 +12,7 @@ internal static class Program
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-
-        // M1 基础可用阶段接入 MainForm 后启用
-        // Application.Run(new Views.MainForm());
+        Application.SetHighDpiMode(HighDpiMode.SystemAware);
+        Application.Run(new Views.MainForm());
     }
 }

@@ -1,0 +1,468 @@
+using ApkInstaller.Models;
+using ApkInstaller.Services;
+
+namespace ApkInstaller.Views;
+
+/// <summary>
+/// 主界面：左设备 / 中 APK / 右任务控制，底部日志-统计-历史 Tab。
+/// M1 基础可用，覆盖脚本全部功能（设备发现/版本/批量装/跳过/并发/干跑/强制/自启/统计/历史/回滚）。
+/// 监听模式与托盘属 M1.1/M4，本版不接入。
+/// </summary>
+public sealed class MainForm : Form
+{
+    private readonly AppSettings _settings;
+    private readonly AdbClient _adb;
+    private readonly ApkParser _parser;
+    private readonly HistoryService _history;
+
+    private readonly ListView _deviceList = new();
+    private readonly ListView _apkList = new();
+    private readonly RichTextBox _log = new();
+    private readonly DataGridView _statsGrid = new();
+    private readonly DataGridView _historyGrid = new();
+    private readonly ToolStripStatusLabel _statusLabel = new() { Text = "就绪" };
+    private readonly Button _btnRefresh = new();
+    private readonly Button _btnScan = new();
+    private readonly Button _btnStart = new();
+    private readonly Button _btnCancel = new();
+    private readonly Button _btnRollback = new();
+    private readonly NumericUpDown _jobs = new();
+    private readonly CheckBox _chkForce = new();
+    private readonly CheckBox _chkNoVer = new();
+    private readonly CheckBox _chkDry = new();
+    private readonly CheckBox _chkLaunch = new();
+    private readonly TextBox _dirBox = new();
+    private readonly TabControl _tabs = new();
+
+    private CancellationTokenSource? _cts;
+    private IReadOnlyList<ApkInfo> _apks = Array.Empty<ApkInfo>();
+    private string _apkDir;
+
+    public MainForm()
+    {
+        _settings = AppSettings.Load();
+        _apkDir = _settings.ResolvedApkDirectory;
+        _adb = new AdbClient(_settings.AdbPath);
+        _parser = new ApkParser(_settings.AaptPath);
+        _history = new HistoryService(_settings.ResolvedHistoryFile);
+
+        Text = $"APK 批量安装器  v{typeof(MainForm).Assembly.GetName().Version}";
+        Width = 1180;
+        Height = 760;
+        MinimumSize = new Size(980, 620);
+        StartPosition = FormStartPosition.CenterScreen;
+        Font = new Font("Microsoft YaHei UI", 9F);
+
+        BuildUi();
+        _dirBox.Text = _apkDir;
+        RefreshDevices();
+        ScanApks();
+    }
+
+    private void BuildUi()
+    {
+        // 顶部路径栏
+        var top = new Panel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(10, 8, 10, 6) };
+        top.Controls.Add(new Label { Text = "APK 目录:", AutoSize = true, Left = 10, Top = 12 });
+        _dirBox.Left = 72; _dirBox.Top = 8; _dirBox.Width = 520; _dirBox.Height = 28;
+        top.Controls.Add(_dirBox);
+        var btnBrowse = new Button { Text = "浏览...", Left = 600, Top = 8, Width = 80, Height = 28 };
+        btnBrowse.Click += (_, _) => BrowseDirectory();
+        top.Controls.Add(btnBrowse);
+        var btnRescan = new Button { Text = "重新扫描", Left = 690, Top = 8, Width = 92, Height = 28 };
+        btnRescan.Click += (_, _) => ScanApks();
+        top.Controls.Add(btnRescan);
+
+        // 主体三栏（Fill 控件先加入 Controls，WinForms 按逆序停靠）
+        var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(10, 6, 10, 6) };
+        Controls.Add(body);
+        Controls.Add(top);
+
+        var devicePanel = MakePanel("设备（勾选要安装的目标）", 300);
+        SetupDeviceList();
+        devicePanel.Controls.Add(_deviceList);
+        _btnRefresh.Text = "刷新设备";
+        _btnRefresh.Dock = DockStyle.Bottom;
+        _btnRefresh.Height = 32;
+        _btnRefresh.Click += (_, _) => RefreshDevices();
+        devicePanel.Controls.Add(_btnRefresh);
+
+        var apkPanel = MakePanel("APK 仓库", 320);
+        SetupApkList();
+        apkPanel.Controls.Add(_apkList);
+        _btnScan.Text = "扫描目录";
+        _btnScan.Dock = DockStyle.Bottom;
+        _btnScan.Height = 32;
+        _btnScan.Click += (_, _) => ScanApks();
+        apkPanel.Controls.Add(_btnScan);
+
+        var taskPanel = MakePanel("任务控制", 0);
+        taskPanel.Dock = DockStyle.Fill;
+        SetupTaskPanel(taskPanel);
+
+        var splitOuter = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, SplitterDistance = 300 };
+        splitOuter.Panel1.Controls.Add(devicePanel);
+        var inner = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, SplitterDistance = 320 };
+        inner.Panel1.Controls.Add(apkPanel);
+        inner.Panel2.Controls.Add(taskPanel);
+        splitOuter.Panel2.Controls.Add(inner);
+        body.Controls.Add(splitOuter);
+
+        // 底部 Tab
+        _tabs.Dock = DockStyle.Bottom;
+        _tabs.Height = 260;
+        SetupLogTab();
+        SetupStatsTab();
+        SetupHistoryTab();
+        Controls.Add(_tabs);
+
+        // 状态栏
+        var status = new StatusStrip();
+        status.Items.Add(_statusLabel);
+        status.Items.Add(new ToolStripStatusLabel { Text = "  " });
+        status.Items.Add(new ToolStripStatusLabel { Name = "hint", Text = "提示：先扫描 APK，再勾选设备，点开始安装" });
+        Controls.Add(status);
+    }
+
+    private static Panel MakePanel(string title, int width)
+    {
+        var panel = new Panel { Dock = width > 0 ? DockStyle.Left : DockStyle.Fill, Padding = new Padding(0, 22, 0, 0) };
+        if (width > 0) panel.Width = width;
+        var header = new Label { Text = title, Dock = DockStyle.Top, Height = 22, Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold) };
+        panel.Controls.Add(header);
+        return panel;
+    }
+
+    private void SetupDeviceList()
+    {
+        _deviceList.Dock = DockStyle.Fill;
+        _deviceList.View = View.Details;
+        _deviceList.CheckBoxes = true;
+        _deviceList.FullRowSelect = true;
+        _deviceList.MultiSelect = true;
+        _deviceList.Columns.Add("序列号", 170);
+        _deviceList.Columns.Add("状态", 70);
+        _deviceList.Columns.Add("型号", 90);
+        _deviceList.Columns.Add("Android", 60);
+    }
+
+    private void SetupApkList()
+    {
+        _apkList.Dock = DockStyle.Fill;
+        _apkList.View = View.Details;
+        _apkList.CheckBoxes = true;
+        _apkList.FullRowSelect = true;
+        _apkList.Columns.Add("APK 文件", 150);
+        _apkList.Columns.Add("包名", 170);
+        _apkList.Columns.Add("版本名", 70);
+        _apkList.Columns.Add("versionCode", 80);
+    }
+
+    private void SetupTaskPanel(Panel parent)
+    {
+        var inner = new Panel { Dock = DockStyle.Fill, Padding = new Padding(12) };
+
+        var y = 10;
+        inner.Controls.Add(new Label { Text = "选项", Left = 10, Top = y, Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold) });
+        y += 28;
+        _chkForce.Text = "强制重装（同版本也装）";
+        _chkForce.Left = 20; _chkForce.Top = y; _chkForce.AutoSize = true; inner.Controls.Add(_chkForce); y += 24;
+        _chkNoVer.Text = "跳过版本检测（全部重装）";
+        _chkNoVer.Left = 20; _chkNoVer.Top = y; _chkNoVer.AutoSize = true; inner.Controls.Add(_chkNoVer); y += 24;
+        _chkDry.Text = "干跑（只预览，不真装）";
+        _chkDry.Left = 20; _chkDry.Top = y; _chkDry.AutoSize = true; inner.Controls.Add(_chkDry); y += 24;
+        _chkLaunch.Text = "装完自动启动 App";
+        _chkLaunch.Left = 20; _chkLaunch.Top = y; _chkLaunch.AutoSize = true; inner.Controls.Add(_chkLaunch); y += 30;
+
+        inner.Controls.Add(new Label { Text = "并发数:", Left = 20, Top = y + 3, AutoSize = true });
+        _jobs.Left = 90; _jobs.Top = y; _jobs.Width = 80; _jobs.Minimum = 1; _jobs.Maximum = 16; _jobs.Value = Math.Max(1, _settings.Jobs);
+        inner.Controls.Add(_jobs);
+        y += 44;
+
+        _btnStart.Text = "开始安装";
+        _btnStart.Left = 20; _btnStart.Top = y; _btnStart.Width = 120; _btnStart.Height = 36;
+        _btnStart.BackColor = Color.FromArgb(0, 120, 215);
+        _btnStart.ForeColor = Color.White;
+        _btnStart.FlatStyle = FlatStyle.Flat;
+        _btnStart.Click += async (_, _) => await StartInstallAsync();
+        inner.Controls.Add(_btnStart);
+
+        _btnCancel.Text = "取消";
+        _btnCancel.Left = 150; _btnCancel.Top = y; _btnCancel.Width = 80; _btnCancel.Height = 36;
+        _btnCancel.Enabled = false;
+        _btnCancel.Click += (_, _) => _cts?.Cancel();
+        inner.Controls.Add(_btnCancel);
+
+        _btnRollback.Text = "回滚（先卸载）";
+        _btnRollback.Left = 240; _btnRollback.Top = y; _btnRollback.Width = 120; _btnRollback.Height = 36;
+        _btnRollback.Click += async (_, _) => await RollbackAsync();
+        inner.Controls.Add(_btnRollback);
+        y += 56;
+
+        inner.Controls.Add(new Label { Text = "回滚说明：回滚会把目标包先卸载再装旧版，应用数据会丢失。", Left = 20, Top = y, AutoSize = true, ForeColor = Color.DarkRed });
+        y += 34;
+        inner.Controls.Add(new Label { Text = "签名一致：覆盖安装要求新旧包签名相同，否则会失败。", Left = 20, Top = y, AutoSize = true, ForeColor = Color.DimGray });
+
+        parent.Controls.Add(inner);
+    }
+
+    private void SetupLogTab()
+    {
+        _log.Dock = DockStyle.Fill;
+        _log.ReadOnly = true;
+        _log.BackColor = Color.White;
+        _log.Font = new Font("Consolas", 9F);
+        var page = new TabPage("日志") { Controls = { _log } };
+        _tabs.TabPages.Add(page);
+    }
+
+    private void SetupStatsTab()
+    {
+        _statsGrid.Dock = DockStyle.Fill;
+        _statsGrid.ReadOnly = true;
+        _statsGrid.AllowUserToAddRows = false;
+        _statsGrid.RowHeadersVisible = false;
+        _statsGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        var page = new TabPage("统计") { Controls = { _statsGrid } };
+        _tabs.TabPages.Add(page);
+    }
+
+    private void SetupHistoryTab()
+    {
+        _historyGrid.Dock = DockStyle.Fill;
+        _historyGrid.ReadOnly = true;
+        _historyGrid.AllowUserToAddRows = false;
+        _historyGrid.RowHeadersVisible = false;
+        _historyGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        var page = new TabPage("历史") { Controls = { _historyGrid } };
+        _tabs.TabPages.Add(page);
+    }
+
+    private void BrowseDirectory()
+    {
+        using var dlg = new FolderBrowserDialog { Description = "选择 APK 目录", SelectedPath = _apkDir };
+        if (dlg.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath)) return;
+        _apkDir = dlg.SelectedPath;
+        _dirBox.Text = _apkDir;
+        ScanApks();
+    }
+
+    private void RefreshDevices()
+    {
+        try
+        {
+            var devices = _adb.ListDevicesAsync().GetAwaiter().GetResult();
+            _deviceList.Items.Clear();
+            foreach (var d in devices)
+            {
+                var item = new ListViewItem(d.Serial) { Tag = d, Checked = d.IsOnline };
+                item.SubItems.Add(d.State);
+                item.SubItems.Add(d.Model ?? "");
+                item.SubItems.Add(d.AndroidVersion ?? "");
+                _deviceList.Items.Add(item);
+            }
+            SetStatus($"设备刷新完成：{devices.Count(d => d.IsOnline)} 台在线 / {devices.Count} 台已连接");
+        }
+        catch (Exception ex)
+        {
+            LogLine("设备刷新失败: " + ex.Message, Color.Red);
+            SetStatus("设备刷新失败");
+        }
+    }
+
+    private void ScanApks()
+    {
+        try
+        {
+            var source = new LocalDirectoryApkSource(_apkDir);
+            var paths = source.ListApksAsync().GetAwaiter().GetResult();
+            _apks = paths.Select(_parser.Parse).ToList();
+            _apkList.Items.Clear();
+            foreach (var apk in _apks)
+            {
+                var item = new ListViewItem(apk.Name) { Tag = apk, Checked = true };
+                item.SubItems.Add(apk.PackageName ?? "(解析失败)");
+                item.SubItems.Add(apk.VersionName ?? "");
+                item.SubItems.Add(apk.VersionCode?.ToString() ?? "");
+                _apkList.Items.Add(item);
+            }
+            SetStatus($"已扫描 {_apks.Count} 个 APK（{_apkDir}）");
+            LoadHistory();
+        }
+        catch (Exception ex)
+        {
+            LogLine("扫描 APK 失败: " + ex.Message, Color.Red);
+        }
+    }
+
+    private List<DeviceInfo> SelectedDevices() =>
+        _deviceList.CheckedItems.Cast<ListViewItem>()
+            .Select(i => i.Tag as DeviceInfo)
+            .Where(d => d is { IsOnline: true })
+            .Select(d => d!)
+            .ToList();
+
+    private List<ApkInfo> SelectedApks() =>
+        _apkList.CheckedItems.Cast<ListViewItem>()
+            .Select(i => i.Tag as ApkInfo)
+            .Where(a => a != null)
+            .Select(a => a!)
+            .ToList();
+
+    private async Task StartInstallAsync() => await RunAsync(false);
+
+    private async Task RollbackAsync()
+    {
+        var apks = SelectedApks();
+        if (apks.Count == 0) { MessageBox.Show("请先勾选要装的 APK（旧版本包）", "回滚", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+        var pkg = apks[0].PackageName;
+        if (string.IsNullOrEmpty(pkg)) { MessageBox.Show("该 APK 无法解析包名，不能回滚", "回滚", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+
+        var result = MessageBox.Show(
+            $"回滚将先卸载设备上的 {pkg}（应用数据会丢失），再安装选中的 APK。\n\n确定继续？",
+            "回滚确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+        if (result != DialogResult.Yes) return;
+
+        await RunAsync(true, pkg);
+    }
+
+    private async Task RunAsync(bool downgrade, string? pkg = null)
+    {
+        var devices = SelectedDevices();
+        var apks = SelectedApks();
+        if (devices.Count == 0) { MessageBox.Show("请先勾选至少一台在线设备", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+        if (apks.Count == 0) { MessageBox.Show("请先勾选至少一个 APK", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+
+        // 只安装勾选的 APK：InstallService 从 IApkSource 拿全部，这里临时限定目录不可行；
+        // 改为按勾选集合构造临时源，保证行为一致。
+        var selectedSource = new ListApkSource(apks.Select(a => a.Path).ToList());
+        var installer = new InstallService(_adb, _parser, selectedSource, _history);
+        installer.ApksPrepared += (_, prepared) => _apks = prepared;
+
+        var options = new InstallOptions
+        {
+            Force = _chkForce.Checked,
+            NoVersionCheck = _chkNoVer.Checked,
+            DryRun = _chkDry.Checked,
+            LaunchAfterInstall = _chkLaunch.Checked,
+            Jobs = (int)_jobs.Value,
+            Downgrade = downgrade,
+            DowngradePackage = pkg,
+        };
+
+        _cts = new CancellationTokenSource();
+        SetBusy(true);
+        _tabs.SelectedIndex = 0;
+        if (options.DryRun) LogLine("=== 干跑模式：只预览，不真正安装 ===", Color.Cyan);
+        if (downgrade) LogLine($"=== 回滚模式：先卸载 {pkg}（数据丢失） ===", Color.OrangeRed);
+        LogLine($"开始：{devices.Count} 台设备 × {apks.Count} 个 APK，并发 {options.Jobs}", Color.DodgerBlue);
+
+        var progress = new Progress<InstallResult>(r =>
+        {
+            var color = r.Status switch
+            {
+                InstallStatus.Ok => Color.Green,
+                InstallStatus.Skip => Color.Gray,
+                InstallStatus.Fail => Color.Red,
+                InstallStatus.Will => Color.DodgerBlue,
+                _ => Color.Black,
+            };
+            LogLine($"{r.Serial}  {r.ApkName}  {r.Message}", color);
+        });
+
+        try
+        {
+            var summary = await installer.RunAsync(devices, options, progress, _cts.Token);
+            ShowSummary(summary);
+            LoadHistory();
+            SetStatus($"完成：成功 {summary.Ok} / 跳过 {summary.Skip} / 失败 {summary.Fail} / 将装 {summary.Will}");
+            LogLine($"完成：总计 {summary.Total}  成功 {summary.Ok}  跳过 {summary.Skip}  失败 {summary.Fail}  将装 {summary.Will}",
+                summary.Fail > 0 ? Color.Red : Color.Green);
+        }
+        catch (OperationCanceledException)
+        {
+            LogLine("已取消", Color.OrangeRed);
+            SetStatus("已取消");
+        }
+        catch (Exception ex)
+        {
+            LogLine("执行出错: " + ex.Message, Color.Red);
+            SetStatus("执行出错");
+        }
+        finally
+        {
+            SetBusy(false);
+            _cts?.Dispose();
+            _cts = null;
+        }
+    }
+
+    private void ShowSummary(InstallSummary s)
+    {
+        _statsGrid.DataSource = null;
+        _statsGrid.Columns.Clear();
+        _statsGrid.Rows.Clear();
+
+        _statsGrid.Columns.Add("维度", "维度");
+        _statsGrid.Columns.Add("名称", "名称");
+        _statsGrid.Columns.Add("成功", "成功");
+        _statsGrid.Columns.Add("跳过", "跳过");
+        _statsGrid.Columns.Add("失败", "失败");
+        _statsGrid.Columns.Add("将装", "将装");
+
+        AddStatRow("总计", "-", s.Ok, s.Skip, s.Fail, s.Will);
+        foreach (var (name, c) in s.ByDevice) AddStatRow("按设备", name, c.Ok, c.Skip, c.Fail, c.Will);
+        foreach (var (name, c) in s.ByApk) AddStatRow("按 APK", name, c.Ok, c.Skip, c.Fail, c.Will);
+        foreach (var f in s.Failures) _statsGrid.Rows.Add("失败明细", $"{f.Serial} | {f.ApkName} | {f.Message}", "", "", "", "");
+    }
+
+    private void AddStatRow(string dim, string name, int ok, int skip, int fail, int will) =>
+        _statsGrid.Rows.Add(dim, name, ok, skip, fail, will);
+
+    private void LoadHistory()
+    {
+        var rows = _history.ReadAll();
+        _historyGrid.DataSource = null;
+        _historyGrid.Columns.Clear();
+        _historyGrid.Rows.Clear();
+        if (rows.Count == 0) return;
+        var cols = rows[0].Length;
+        for (var i = 0; i < cols; i++) _historyGrid.Columns.Add($"c{i}", rows[0][i]);
+        foreach (var row in rows.Skip(1)) _historyGrid.Rows.Add(row);
+    }
+
+    private void LogLine(string text, Color color)
+    {
+        if (InvokeRequired) { BeginInvoke(new Action(() => LogLine(text, color))); return; }
+        _log.SelectionStart = _log.TextLength;
+        _log.SelectionColor = color;
+        _log.AppendText($"[{DateTime.Now:HH:mm:ss}] {text}\n");
+        _log.ScrollToCaret();
+    }
+
+    private void SetStatus(string text)
+    {
+        if (InvokeRequired) { BeginInvoke(new Action(() => SetStatus(text))); return; }
+        _statusLabel.Text = text;
+    }
+
+    private void SetBusy(bool busy)
+    {
+        if (InvokeRequired) { BeginInvoke(new Action(() => SetBusy(busy))); return; }
+        _btnStart.Enabled = !busy;
+        _btnCancel.Enabled = busy;
+        _btnRollback.Enabled = !busy;
+        _btnRefresh.Enabled = !busy;
+        _btnScan.Enabled = !busy;
+        UseWaitCursor = busy;
+    }
+
+    /// <summary>把勾选的 APK 路径转成固定列表源，供单次任务使用。</summary>
+    private sealed class ListApkSource : IApkSource
+    {
+        private readonly IReadOnlyList<string> _paths;
+        public ListApkSource(IReadOnlyList<string> paths) => _paths = paths;
+        public string Name => "勾选的 APK";
+        public Task<IReadOnlyList<string>> ListApksAsync(CancellationToken ct = default) => Task.FromResult(_paths);
+    }
+}

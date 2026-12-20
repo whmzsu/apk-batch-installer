@@ -15,7 +15,7 @@ UI 层       Views/          设备面板 / APK 仓库 / 任务控制 / 日志�
    ↓
 服务层      Services/       设备发现 / 版本检测 / 安装调度 / 历史记录
    ↓
-适配层      Services/       IAdbClient（adb 进程）/ IApkParser（aapt 进程）
+适配层      Services/       IAdbClient（adb 进程）/ IApkParser（aapt 进程）/ IApkSource（APK 来源）
    ↓
 工具层                      本机 adb.exe + aapt.exe
 ```
@@ -42,3 +42,34 @@ UI 层       Views/          设备面板 / APK 仓库 / 任务控制 / 日志�
 2. 覆盖安装要求签名一致，换签名会失败——M2 加入签名校验。
 3. `aapt` 输出末尾 `compileSdkVersionCodename='9'` 会让包名正则贪婪匹配成 "9"，必须锚定 `^package: name='...'` 解析。
 4. 设备重启 / 刷机后 ADB 授权失效，需重新在设备上点"允许"，UI 要识别 unauthorized 状态并提示。
+
+## 扩展性边界（设计评审结论）
+
+评审从六个维度审视了扩展性，区分「真扩展点」与「有意收敛的天花板」。结论是：**该有的抓手已在骨架中，不该有的保持最小，不额外抽象。**
+
+### 已具备的五个抓手
+
+| 维度 | 现状 | 扩展路径 |
+|---|---|---|
+| 界面替换 | UI → 服务单向依赖 | 换 Web/CLI 只换 UI 层，服务层直接复用 |
+| 外部进程适配 | `IAdbClient` / `IApkParser` 接口 | 可 mock、可替换实现 |
+| 配置 | `appsettings.json` 外置 | 路径/并发/开关不改代码 |
+| 设备通道 | `DeviceInfo.Serial` 不假设 USB | 网络 ADB 的 serial 是 `ip:port`，模型层不用动，加发现服务即可 |
+| 状态语义 | `InstallStatus` 四态 | 统计/历史/灰度共用口径 |
+
+### 已补的抽象：IApkSource
+
+- **决策**：M1 就加入 `IApkSource`，当前实现 `LocalDirectoryApkSource`（扫本地目录）。
+- **理由**：安装源是唯一一处「现在不用、将来一定会变」的边界——1.1 定时更新若支持在线拉包，没有这层就要回头改 `InstallService`。成本仅一个接口 + 一个实现，收益是未来零改动。
+- **职责划分**：`IApkSource` 回答「从哪拿 APK」，`IApkParser` 回答「APK 是什么」，两者由 `InstallService` 组合。
+
+### 明确不做（避免过度设计）
+
+| 维度 | 决策 | 原因 |
+|---|---|---|
+| 持久化抽象（`IHistoryStore`） | 暂不做，直写 CSV | 几十台量 CSV 够用，且与脚本历史格式兼容；真要换 SQLite 时加接口成本很低 |
+| 设备发现（网络 ADB / mDNS） | 1.1+ 再做 | serial 已通用，届时是「新增发现服务」而非重构 |
+| 任务队列持久化 | M4 规模化再做 | 信号量并发对几十台足够；上百台才需要队列防中断丢失 |
+| 跨平台 | 不做 | 服务层是纯 .NET 可复用，WinForms 锁 Windows 但符合「Windows 原生 GUI」定位 |
+
+一句话：**换界面、换通道已铺路；换安装源已补 `IApkSource`；换存储/规模化是未来事，现在不预支复杂度。**

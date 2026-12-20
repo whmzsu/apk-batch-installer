@@ -8,7 +8,7 @@ Windows 原生 GUI 工具，通过 USB ADB 批量安装 APK 到多台安卓设�
 
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
-| M1 基础可用 | 设备列表、APK 仓库、批量安装、同版本跳过、并发、干跑/强制/自启、四维统计、历史 CSV、回滚 | 首版开发中 |
+| M1 基础可用 | 设备列表、APK 仓库、批量安装、同版本跳过、并发、干跑/强制/自启、四维统计、历史 CSV、回滚 | ✅ 已实现 |
 | M2 自动更新 | 插入自动装、定时窗口、版本落后看板、灰度发布 | 1.1 计划 |
 | M3 运维增强 | 批量卸载/清数据/强停、批量 Shell、设备信息、分组标签、签名校验 | 后续 |
 | M4 诊断可视化 | 失败诊断、logcat、投屏、审计日志 | 后续 |
@@ -36,11 +36,16 @@ Windows 原生 GUI 工具，通过 USB ADB 批量安装 APK 到多台安卓设�
 
 ## 开发
 
-前置条件：**.NET 8 SDK**（当前机器只有 6/7 运行时，需先安装）。
+前置条件：**.NET 8 SDK**。
 
-```bash
-winget install Microsoft.DotNet.SDK.8
-```
+- 推荐用 `winget install Microsoft.DotNet.SDK.8`（需管理员权限）。
+- 若无管理员权限，用官方脚本装到用户目录（免提权）：
+  ```bash
+  # PowerShell
+  iwr https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1
+  ./dotnet-install.ps1 -Channel 8.0 -Architecture x64 -InstallDir "$env:USERPROFILE\.dotnet"
+  ```
+  之后用 `$env:USERPROFILE\.dotnet\dotnet.exe` 代替 `dotnet`。
 
 构建与测试：
 
@@ -54,6 +59,17 @@ dotnet test ApkInstaller.sln
 ```bash
 dotnet publish src/ApkInstaller -c Release -o publish
 ```
+
+## M1 使用说明
+
+1. 把要装的 APK 放进 `apks/` 目录（或在界面上点"浏览"选目录）。
+2. 插上 USB 设备（需开启 USB 调试并在设备上点"允许"），点"刷新设备"。
+3. 勾选目标设备和要装的 APK，设置并发数（默认 1 最稳）。
+4. 需要时勾选选项：强制重装 / 跳过版本检测 / 干跑预览 / 装完自启。
+5. 点"开始安装"，底部"日志"实时输出每台结果，"统计"页给四维汇总，"历史"页可追溯。
+6. 回滚：勾选旧版 APK → 点"回滚（先卸载）"→ 确认数据丢失警告。
+
+行为与归档脚本一致：同版本自动跳过、个别失败不影响其他设备、CSV 历史格式兼容。
 
 ## 依赖
 
