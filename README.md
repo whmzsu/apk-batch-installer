@@ -73,10 +73,12 @@ dotnet publish src/ApkInstaller -c Release -o publish
 
 ## 依赖
 
-- `adb.exe`：本机 `platform-tools`（`~/bin/adb` 可用）
-- `aapt.exe`：Android SDK build-tools（`C:/Users/whmzs/AppData/Local/Android/Sdk/build-tools/30.0.1/aapt.exe`）
+- `adb.exe`：本机 `platform-tools`
+- `aapt.exe`：Android SDK build-tools
 
-两者路径都可在 `appsettings.json` 里覆盖。
+程序会先自动探测常见安装位置（common_tools / Android SDK）。如果换机器后探测不到，点主界面右上角「设置」填写真实路径即可；留空表示恢复自动探测。设置页还会显示"当前解析"的实际路径，并可用「检测」按钮验证 adb/aapt 是否可执行。
+
+设置保存在 exe 同目录的 `appsettings.json`，也可以直接编辑该文件。
 
 ## 历史
 

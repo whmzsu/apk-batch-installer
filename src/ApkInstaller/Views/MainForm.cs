@@ -10,10 +10,10 @@ namespace ApkInstaller.Views;
 /// </summary>
 public sealed class MainForm : Form
 {
-    private readonly AppSettings _settings;
-    private readonly AdbClient _adb;
-    private readonly ApkParser _parser;
-    private readonly HistoryService _history;
+    private AppSettings _settings = null!;
+    private AdbClient _adb = null!;
+    private ApkParser _parser = null!;
+    private HistoryService _history = null!;
 
     private readonly ListView _deviceList = new();
     private readonly ListView _apkList = new();
@@ -23,6 +23,8 @@ public sealed class MainForm : Form
     private readonly ToolStripStatusLabel _statusLabel = new() { Text = "就绪" };
     private readonly Button _btnRefresh = new();
     private readonly Button _btnScan = new();
+    private readonly Button _btnSettings = new();
+    private readonly ToolStripStatusLabel _statusHint = new() { ForeColor = Color.DimGray };
     private readonly Button _btnStart = new();
     private readonly Button _btnCancel = new();
     private readonly Button _btnRollback = new();
@@ -36,17 +38,13 @@ public sealed class MainForm : Form
 
     private CancellationTokenSource? _cts;
     private IReadOnlyList<ApkInfo> _apks = Array.Empty<ApkInfo>();
-    private string _apkDir;
+    private string _apkDir = null!;
     private ListViewColumnSizer? _deviceSizer;
     private ListViewColumnSizer? _apkSizer;
 
     public MainForm()
     {
         _settings = AppSettings.Load();
-        _apkDir = _settings.ResolvedApkDirectory;
-        _adb = new AdbClient(_settings.ResolvedAdbPath);
-        _parser = new ApkParser(_settings.ResolvedAaptPath);
-        _history = new HistoryService(_settings.ResolvedHistoryFile);
 
         Text = $"APK 批量安装器  v{typeof(MainForm).Assembly.GetName().Version}";
         Width = 1180;
@@ -58,13 +56,53 @@ public sealed class MainForm : Form
         AutoScaleMode = AutoScaleMode.Dpi;
 
         BuildUi();
-        _dirBox.Text = _apkDir;
-        RefreshDevices();
-        ScanApks();
+        ApplySettings(_settings, refresh: true);
 
         // 列宽自适应：窗体首次显示后按实际可用宽度分配，之后随窗口缩放保持比例
         Shown += (_, _) => ApplyColumnWidths();
         Resize += (_, _) => ApplyColumnWidths();
+    }
+
+    /// <summary>把配置应用到服务与控制，保存设置后调用以立即生效。</summary>
+    private void ApplySettings(AppSettings settings, bool refresh = true)
+    {
+        _settings = settings;
+        _adb = new AdbClient(settings.ResolvedAdbPath);
+        _parser = new ApkParser(settings.ResolvedAaptPath);
+        _history = new HistoryService(settings.ResolvedHistoryFile);
+        _apkDir = settings.ResolvedApkDirectory;
+
+        _dirBox.Text = _apkDir;
+        _jobs.Value = Math.Max(_jobs.Minimum, Math.Min(_jobs.Maximum, settings.Jobs));
+        _chkForce.Checked = settings.ForceReinstall;
+        _chkNoVer.Checked = settings.SkipVersionCheck;
+        _chkDry.Checked = settings.DryRun;
+        _chkLaunch.Checked = settings.LaunchAfterInstall;
+        _statusHint.Text = $"adb: {Path.GetFileName(settings.ResolvedAdbPath)}   提示：先扫描 APK，再勾选设备，点开始安装";
+
+        if (!refresh) return;
+        RefreshDevices();
+        ScanApks();
+    }
+
+    private void OpenSettings()
+    {
+        using var dlg = new SettingsForm(_settings);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        var updated = dlg.Settings;
+        try
+        {
+            updated.Save();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "保存设置失败: " + ex.Message, "设置", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        ApplySettings(updated);
+        LogLine("设置已保存并应用", Color.Green);
     }
 
     private void ApplyColumnWidths()
@@ -80,12 +118,13 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Top,
             Height = 46,
-            ColumnCount = 4,
+            ColumnCount = 5,
             RowCount = 1,
             Padding = new Padding(10, 6, 10, 6),
         };
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         top.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
@@ -120,10 +159,17 @@ public sealed class MainForm : Form
             Text = "重新扫描",
             Dock = DockStyle.Fill,
             AutoSize = false,
-            Margin = new Padding(0),
+            Margin = new Padding(0, 0, 8, 0),
         };
         btnRescan.Click += (_, _) => ScanApks();
         top.Controls.Add(btnRescan, 3, 0);
+
+        _btnSettings.Text = "设置";
+        _btnSettings.Dock = DockStyle.Fill;
+        _btnSettings.AutoSize = false;
+        _btnSettings.Margin = new Padding(0);
+        _btnSettings.Click += (_, _) => OpenSettings();
+        top.Controls.Add(_btnSettings, 4, 0);
 
         // 三栏布局：TableLayoutPanel 用固定列宽 + 百分比列，DPI 缩放下稳定。
         // 每个面板内部再用 TableLayoutPanel 分行（标题行 + 内容行 + 底部按钮行），
@@ -160,12 +206,7 @@ public sealed class MainForm : Form
         var status = new StatusStrip();
         status.Items.Add(_statusLabel);
         status.Items.Add(new ToolStripStatusLabel { Text = "  " });
-        status.Items.Add(new ToolStripStatusLabel
-        {
-            Name = "hint",
-            Text = $"adb: {Path.GetFileName(_settings.ResolvedAdbPath)}   提示：先扫描 APK，再勾选设备，点开始安装",
-            ForeColor = Color.DimGray,
-        });
+        status.Items.Add(_statusHint);
         Controls.Add(status);
     }
 

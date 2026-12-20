@@ -8,6 +8,9 @@ namespace ApkInstaller.Services;
 /// </summary>
 public sealed class AppSettings
 {
+    /// <summary>绿色便携：配置文件固定放在 exe 同目录。</summary>
+    public static string DefaultConfigPath => Path.Combine(AppContext.BaseDirectory, "appsettings.json");
+
     public string AdbPath { get; set; } = "adb";
     public string AaptPath { get; set; } = "";
     public string ApkDirectory { get; set; } = "apks";
@@ -79,7 +82,7 @@ public sealed class AppSettings
     {
         var candidates = new[]
         {
-            Path.Combine(AppContext.BaseDirectory, "appsettings.json"),
+            DefaultConfigPath,
             Path.Combine(Directory.GetCurrentDirectory(), "appsettings.json"),
         };
         foreach (var path in candidates)
@@ -105,5 +108,15 @@ public sealed class AppSettings
     {
         var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
         File.WriteAllText(path, json);
+    }
+
+    /// <summary>保存到 exe 同目录的 appsettings.json。</summary>
+    public void Save() => Save(DefaultConfigPath);
+
+    /// <summary>深拷贝一份配置，供设置对话框编辑，取消时不影响主界面。</summary>
+    public AppSettings Clone()
+    {
+        var json = JsonSerializer.Serialize(this);
+        return JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
     }
 }
