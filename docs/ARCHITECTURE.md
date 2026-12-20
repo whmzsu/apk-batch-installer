@@ -11,14 +11,23 @@
 ## 分层
 
 ```
-UI 层       Views/          设备面板 / APK 仓库 / 任务控制 / 日志统计
+UI 层       Views/          设备面板 / APK 仓库 / 任务控制 / 日志统计版本看板 / 设置
    ↓
-服务层      Services/       设备发现 / 版本检测 / 安装调度 / 历史记录
+服务层      Services/       设备发现 / 版本检测 / 安装调度 / 历史记录 / 仓库持久化 /
+                            自动更新调度 / 目录监听 / 失败诊断
    ↓
 适配层      Services/       IAdbClient（adb 进程）/ IApkParser（aapt 进程）/ IApkSource（APK 来源）
    ↓
 工具层                      本机 adb.exe + aapt.exe
 ```
+
+M1.1 / 1.2 在此骨架上增加的服务（均不反向依赖 UI）：
+
+- `AutoUpdateService`：后台轮询 `adb devices`，按监听 / 定时触发，复用 `InstallService` 执行；防抖、手动任务互斥、灰度拦截（`AutoCanaryCount`）都在此层；通过事件向 UI 回传日志、安装结果、设备新增与状态变化
+- `VersionChecker` + `ApkSelection`：`LatestPerPackage` 选每包最新版，`VersionChecker` 并发比对在线设备已装版本，输出 `VersionCheckRow`（落后 / 最新 / 未安装 / 未知）
+- `ApkRepository`：仓库文件 `apk-repository.json` 的读写、元数据缓存、按目录增量同步
+- `RepositoryWatcher`：`FileSystemWatcher` 监听已配置 APK 目录，防抖后回调 UI 做增量同步
+- `InstallFailureDiagnoser`：把 adb 输出中的错误码 / 连接问题翻译成「原因 + 建议」，包在 `InstallService` 的失败结果里
 
 ## 三条核心决策
 
@@ -31,16 +40,17 @@ UI 层       Views/          设备面板 / APK 仓库 / 任务控制 / 日志�
 ## 数据模型
 
 - `DeviceInfo`：serial、state、model、androidVersion
-- `ApkInfo`：path、packageName、versionCode、versionName、launchActivity
+- `ApkInfo`：path、packageName、versionCode、versionName、launchActivity、sizeBytes
 - `ApkRepositoryEntry`：仓库文件条目（path、来源 Directory/Manual、大小与元数据缓存）；由 `ApkRepository` 维护 `apk-repository.json`
-- `InstallResult`：serial、apkName、status（Ok/Skip/Fail/Will）、message、timestamp
+- `InstallResult`：serial、apkName、status（Ok/Skip/Fail/Will）、message、timestamp（失败时 message 含原因与建议）
+- `VersionCheckRow`：版本看板行（设备、包名、已装 / 最新 versionCode、状态）
 
 `InstallStatus` 的四种状态与脚本输出口径一致：Ok=装成功，Skip=同版本跳过，Fail=失败，Will=干跑预览。
 
 ## 关键坑（实现时必须处理）
 
 1. Android 默认拒绝降级安装，回滚要先卸载再装旧包（会丢数据，需警告）。
-2. 覆盖安装要求签名一致，换签名会失败——M2 加入签名校验。
+2. 覆盖安装要求签名一致，换签名会失败——当前通过 `InstallFailureDiagnoser` 给出明确原因；安装前预检（M2 签名校验）尚未实现。
 3. `aapt` 输出末尾 `compileSdkVersionCodename='9'` 会让包名正则贪婪匹配成 "9"，必须锚定 `^package: name='...'` 解析。
 4. 设备重启 / 刷机后 ADB 授权失效，需重新在设备上点"允许"，UI 要识别 unauthorized 状态并提示。
 

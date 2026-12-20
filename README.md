@@ -1,107 +1,202 @@
 # APK 批量安装器
 
-Windows 原生 GUI 工具，通过 USB ADB 批量安装 APK 到多台安卓设备（手机 / 盒子 / 掌机）。
+![.NET](https://img.shields.io/badge/.NET-8.0-512BD4)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4)
+![License](https://img.shields.io/badge/license-MIT-green)
 
-适用于自己玩的设备：不 root、不装设备端 App、不依赖网络 ADB，插上 USB 即可批量装。
+**Windows 原生 GUI 工具：通过 USB ADB 把 APK 批量安装、定期更新到多台安卓设备。**
 
-## 功能状态
+面向「自己维护几十台设备」的场景（手机、平板、电视盒子、掌机）：不 root、不装设备端 App、不依赖网络 ADB，插上 USB 就能批量装；支持插入自动装、定时巡检、版本落后看板和灰度发布，日常扩容和发版基本不用逐台手工点。
 
-| 里程碑 | 内容 | 状态 |
+## 功能一览
+
+- **批量安装**：多设备并发（默认 1，最稳）、同版本自动跳过、单台失败不影响其余设备、干跑预览、强制重装、跳过版本检测、装完自动启动 App
+- **APK 仓库**：多目录（一行一个）、扫描子目录、拖拽入库（只记路径不移动文件）、JSON 持久化与元数据缓存、文件变动自动刷新、大小/路径排序、右键批量操作
+- **设备管理**：在线 / 未授权 / 离线状态、未授权橙色提示与操作引导、隐藏干扰设备、全选 / 反选
+- **自动更新**：监听插入自动装、定时窗口巡检、版本落后看板、灰度发布（灰度批零失败才全量）
+- **结果可追溯**：四维统计（总计 / 按设备 / 按 APK / 失败明细）、历史 CSV、实时日志
+- **失败可读**：把 `INSTALL_FAILED_*` 等错误码与连接类问题翻译成「原因 + 建议」，写进日志、统计和历史
+- **回滚**：勾选旧版 APK 先卸载再安装（带数据丢失二次确认）
+- **原生体验**：高 DPI 缩放适配、列宽比例自适应且可手动拖动、设置页集中管理外部依赖、单文件 exe 双击即用
+
+## 界面速览
+
+主界面三栏 + 底部标签页：
+
+- **左：设备列表** —— 序列号 / 状态 / 型号 / Android 版本，行首勾选框为操作对象；右键可全选、反选、隐藏设备（不影响设备本身）
+- **中：APK 仓库** —— APK 文件 / 包名 / 版本名 / versionCode / 大小 / 绝对路径，点表头排序；支持右键全选 / 反选 / 移除条目 / 删除文件
+- **右：任务控制** —— 并发数、选项（强制重装、跳过版本检测、干跑、装完自启、监听模式）、开始安装 / 取消 / 回滚
+- **底部** —— 日志 / 统计 / 历史 / 版本看板
+- **顶部** —— APK 目录多行输入框、「添加目录...」「刷新仓库」「设置」
+
+## 环境要求
+
+- Windows 10 / 11 x64
+- `adb.exe`（Android platform-tools）—— 必需
+- `aapt.exe`（Android SDK build-tools）—— 用于解析 APK 的包名 / 版本 / 启动 Activity；缺失时仓库条目的包名与版本显示为空，「同版本跳过」和「版本看板」不可用，但手动安装仍可进行
+- 设备已开启「开发者选项 → USB 调试」，并在弹窗中信任本机
+
+程序启动时会自动探测常见安装位置（PATH、`ANDROID_HOME`、`ANDROID_SDK_ROOT` 等）；找不到时到「设置」里填写实际路径，点「检测」可验证是否可执行，留空则恢复自动探测。
+
+## 快速开始
+
+1. **获取程序**：从 Releases 下载 `ApkInstaller.exe`（单文件自包含，无需安装 .NET 运行时），放到任意目录双击运行；或按下方「开发」自行构建。
+2. **准备 APK**：启动后把 `.apk` 拖进「APK 仓库」窗口，或在顶部填写 / 添加 APK 目录（默认 `apks/`，相对 exe 所在目录）。目录里的 APK 会被自动扫描，之后拷入 / 替换 / 删除也会自动同步。
+3. **连接设备**：插上 USB 并在设备上点「允许 USB 调试」，点「刷新设备」。未授权的设备会以橙色「未授权·点允许」显示，在设备屏幕上允许后会自动变为在线。
+4. **开始安装**：勾选目标设备和要装的 APK，按需调整并发数和选项，点「开始安装」。
+5. **查看结果**：底部「日志」实时输出每台结果，「统计」页给出汇总与失败明细，「历史」页可追溯历次记录。
+
+## 使用指南
+
+### APK 仓库
+
+仓库条目保存在 exe 同目录的 `apk-repository.json`（目录扫描来源与手动拖入来源一视同仁）：
+
+- **APK 目录**：顶部多行文本框，**一行一个目录**，可直接手填，也可点「添加目录...」追加文件夹（不覆盖已有目录）。
+- **扫描目录**：按全部已配置目录同步「目录来源」条目（新增 / 更新 / 移除）；某个目录从列表移除后只清理该目录的条目，手动添加的条目不受影响；勾选「扫描子目录」可递归。
+- **拖拽添加**：从资源管理器把 `.apk` 文件或文件夹拖进「APK 仓库」，只记录路径、不移动文件。
+- **目录变动自动刷新**（默认开，可在设置页关闭）：向已配置目录拷入 / 替换 / 删除 `.apk` 后约 1.5 秒防抖自动同步；安装进行中触发的变动会等安装结束后补一次同步；非 APK 文件变动忽略。
+- **刷新仓库**：只校验文件存在并刷新变化过的元数据，不重新枚举目录、不恢复已移除条目。元数据有缓存，文件大小与修改时间没变时不会重复调用 aapt。
+- **右键菜单**：「从仓库移除条目（保留文件）」或「删除条目并删除文件（永久，二次确认）」；全选 / 不选 / 反选针对「勾选状态」，与高亮选中行区分开。
+
+### 设备管理
+
+- 状态列显示「在线 / 未授权·点允许 / 离线」；未授权行橙色高亮，鼠标悬停有操作说明，每台设备首次发现时在日志中提示一次。
+- 开启监听或定时后，轮询发现的新设备 / 未授权设备会自动更新到设备列表，授权后自动进入正常更新流程，无需手动刷新或重插。
+- 右键菜单可全选、反选、删除所选（隐藏）。「删除」仅在本机隐藏该序列号（记入 `IgnoredDeviceSerials`），不会卸载 App 或断开设备；隐藏的设备可在设备列表右键菜单点「恢复已隐藏设备」恢复。
+
+### 批量安装
+
+- 并发数默认 1（最稳）；多台时可用信号量并发，单台失败不会阻塞其他设备。
+- **同版本跳过**：设备上已安装的 `versionCode` 与待装版本相同时跳过（勾选「强制重装」或「跳过版本检测」则不跳过）；设备上版本更高时不会自动降级，正常尝试安装并由系统拒绝，失败详情会说明「版本降级」。
+- **干跑**：只输出「将安装 / 将跳过」结果并写历史，不实际执行 adb 安装。
+- **装完自动启动 App**：安装成功后通过 `am start` 拉起启动 Activity。
+- 安装失败时记录原始输出与原因说明（见下方「失败原因」）。
+
+### 自动更新
+
+在「设置 → 自动更新」中开启，也可直接在主界面选项里勾选「监听模式（插上设备自动装）」：
+
+- **监听模式**：每 `WatchIntervalSeconds`（默认 3 秒）轮询 `adb devices`；插入新设备后等待 `AutoWatchDebounceSeconds`（默认 5 秒，等授权 / 系统就绪）仍在线则自动检查并更新。拔掉重插会再次触发；失败不自动重试；手动安装进行中时自动让路。
+- **定时窗口**：每隔 `AutoScheduleMinutes`（默认 30 分钟）对全部可见在线设备检查一次更新。
+- **灰度发布**：在线设备超过 `AutoCanaryCount` 台时先推 N 台，灰度批无失败才推剩余设备，出现失败立即停止全量；0 表示关闭。
+- **更新目标**：仓库中每个包名 `versionCode` 最高的 APK（解析失败的不参与）；同一包名留存的旧版只用于回滚，不会参与自动更新和手动勾选安装。
+- **安全口径固定**：同版本跳过、不自动降级、不强制重装；可选「自动更新装完自启」与「自动更新干跑」。
+- 逐条结果带 `[自动更新]` 前缀写入日志和 `install-history.csv`，状态栏常驻显示自动更新状态。
+- 注意：监听 / 定时需要程序保持运行，关闭窗口后停止。
+
+**版本看板**（底部 Tab）：点「检查版本」对比所有可见在线设备与仓库每包最新版本的 `versionCode`，列出 落后 / 最新 / 未安装 / 未知；「更新落后设备」只对落后项安装（二次确认），完成后自动复查。
+
+### 回滚
+
+勾选旧版 APK → 点「回滚（先卸载）」→ 确认数据丢失警告。Android 默认拒绝降级安装，所以回滚会先卸载再装旧包，**应用数据会丢失**。
+
+### 失败原因
+
+安装失败时，结果的「详情」在 adb 原始输出后追加「原因：……；建议：……」，日志、统计「失败明细」、历史 CSV 同步带出。覆盖常用的 `INSTALL_FAILED_*` / `INSTALL_PARSE_FAILED_*` 错误码（签名不一致、版本降级、存储不足、架构不匹配、系统限制 USB 安装、用户取消、校验超时等）以及未授权 / 离线 / 找不到设备 / 超时 / 连接中断等连接类问题；未收录的错误码会原样标出并给通用建议。
+
+### 设置
+
+主界面右上角「设置」可配置：adb / aapt 路径（含检测与恢复自动探测）、APK 目录相关、扫描子目录、目录变动自动刷新、历史 / 仓库文件位置、并发数、默认选项、自动更新全部参数。设置保存在 exe 同目录的 `appsettings.json`，保存后立即生效；设置页底部的「当前解析」显示实际使用的 adb / aapt / 仓库文件完整路径。
+
+## 数据与配置
+
+所有运行时文件都位于 exe 同目录（已加入 `.gitignore`）：
+
+| 文件 | 说明 |
+|---|---|
+| `appsettings.json` | 设置；首次运行自动生成，也可手工编辑 |
+| `apk-repository.json` | APK 仓库条目与元数据缓存（路径、来源 Directory/Manual、大小、修改时间、包名、版本） |
+| `install-history.csv` | 安装历史，与归档脚本格式兼容 |
+
+`appsettings.json` 主要字段：
+
+| 字段 | 默认 | 说明 |
 |---|---|---|
-| M1 基础可用 | 设备列表、APK 仓库、批量安装、同版本跳过、并发、干跑/强制/自启、四维统计、历史 CSV、回滚 | ✅ 已实现 |
-| M1.1 自动更新 | 插入自动装（监听）、定时窗口、版本落后看板、灰度发布 | ✅ 已实现 |
-| M2 运维增强 | 批量卸载/清数据/强停、批量 Shell、设备信息、分组标签、签名校验 | 后续 |
-| M4 诊断可视化 | 失败诊断、logcat、投屏、审计日志 | 后续 |
-| M5 规模化集成 | 托盘常驻、多配置、REST API、远程中继 | 可选 |
+| `AdbPath` | `adb` | adb 路径；留空或 `adb` 走自动探测 |
+| `AaptPath` | 空 | aapt 路径；留空自动探测 |
+| `ApkDirectories` | `["apks"]` | 扫描的 APK 目录列表 |
+| `ScanSubdirectories` | `false` | 是否递归扫描子目录 |
+| `AutoRefreshRepository` | `true` | APK 目录变动时自动同步仓库 |
+| `RepositoryFile` | `apk-repository.json` | 仓库文件路径（相对 exe 或绝对路径） |
+| `HistoryFile` | `install-history.csv` | 历史 CSV 路径 |
+| `Jobs` | `1` | 并发安装数 |
+| `WatchIntervalSeconds` | `3` | 监听轮询间隔（秒） |
+| `ForceReinstall` / `SkipVersionCheck` / `DryRun` / `LaunchAfterInstall` | `false` | 主界面默认选项 |
+| `IgnoredDeviceSerials` | `[]` | 设备列表中隐藏的设备序列号 |
+| `AutoWatchEnabled` | `false` | 监听模式开关 |
+| `AutoWatchDebounceSeconds` | `5` | 插入设备后的等待秒数 |
+| `AutoScheduleEnabled` / `AutoScheduleMinutes` | `false` / `30` | 定时窗口开关与间隔 |
+| `AutoCanaryCount` | `0` | 灰度每批台数，0=关闭 |
+| `AutoUpdateLaunch` / `AutoUpdateDryRun` | `false` | 自动更新装完自启 / 干跑 |
 
-详见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+## 已知限制
+
+- 仅支持 Windows（WinForms）；仅通过 USB ADB 连接，不支持网络 ADB 或远程中继。
+- 监听 / 定时依赖程序保持打开，不常驻托盘，也不自启。
+- 不自动降级、不自动重试；回滚需手动操作并会清除应用数据。
+- 同一包名存在多个版本时，安装仅取最新版本。
+- 部分国产 ROM 需要在开发者选项中额外打开「USB 安装」开关，否则会报 `INSTALL_FAILED_USER_RESTRICTED`。
+- 定位为个人 / 小团队维护几十台自用设备，不提供多用户、权限体系或 REST API。
 
 ## 工程结构
 
 ```
 .
-├── src/ApkInstaller/           # 主程序（WinForms）
-│   ├── Models/                 # 数据模型：DeviceInfo / ApkInfo / InstallResult
-│   ├── Services/               # 领域服务：AdbClient / ApkParser / 安装调度 / 历史
-│   └── Views/                  # 窗体：MainForm / SettingsForm
+├── src/ApkInstaller/           # 主程序（WinForms, .NET 8）
+│   ├── Models/                 # 数据模型：DeviceInfo / ApkInfo / InstallResult / VersionCheckRow ...
+│   ├── Services/               # 领域服务：AdbClient / ApkParser / ApkRepository / InstallService /
+│   │                           #   AutoUpdateService / VersionChecker / RepositoryWatcher / InstallFailureDiagnoser ...
+│   └── Views/                  # 窗体与界面辅助：MainForm / SettingsForm / 列表排序与列宽
 ├── tests/ApkInstaller.Tests/   # 单元测试（xUnit）
-├── docs/                       # 设计文档
-├── tools/                      # 构建/发布辅助脚本
-├── archive/                    # 归档：初版 Bash 脚本及样例数据（参考用）
-├── apks/                       # 运行时：把要装的 APK 放这里（gitignore）
-├── apk-repository.json         # 运行时：APK 仓库条目与元数据缓存（gitignore）
-└── install-history.csv         # 运行时：安装历史（gitignore）
+├── docs/                       # 架构设计（ARCHITECTURE.md）与路线图（ROADMAP.md）
+├── tools/                      # 构建 / 发布辅助脚本（预留）
+├── archive/                    # 归档：初版 Bash 脚本及样例历史数据（行为参考）
+└── CHANGELOG.md                # 变更记录
 ```
 
-架构说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+架构说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，路线图见 [docs/ROADMAP.md](docs/ROADMAP.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 开发
 
 前置条件：**.NET 8 SDK**。
 
-- 推荐用 `winget install Microsoft.DotNet.SDK.8`（需管理员权限）。
-- 若无管理员权限，用官方脚本装到用户目录（免提权）：
-  ```bash
-  # PowerShell
-  iwr https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1
-  ./dotnet-install.ps1 -Channel 8.0 -Architecture x64 -InstallDir "$env:USERPROFILE\.dotnet"
-  ```
-  之后用 `$env:USERPROFILE\.dotnet\dotnet.exe` 代替 `dotnet`。
+```powershell
+# 安装 SDK（推荐，需管理员）
+winget install Microsoft.DotNet.SDK.8
 
-构建与测试：
+# 或无管理员权限时安装到用户目录
+iwr https://dot.net/v1/dotnet-install.ps1 -OutFile dotnet-install.ps1
+./dotnet-install.ps1 -Channel 8.0 -Architecture x64 -InstallDir "$env:USERPROFILE\.dotnet"
+```
+
+构建、测试与发布：
 
 ```bash
 dotnet build ApkInstaller.sln
 dotnet test ApkInstaller.sln
+dotnet publish src/ApkInstaller/ApkInstaller.csproj -c Release -o publish
 ```
 
-发布单文件 exe（双击即用，无需装运行时）：
+`dotnet publish` 产出单文件自包含的 `publish/ApkInstaller.exe`，双击即可运行。
 
-```bash
-dotnet publish src/ApkInstaller -c Release -o publish
-```
+## 路线图
 
-## M1 使用说明
+| 里程碑 | 内容 | 状态 |
+|---|---|---|
+| M1 基础可用 | 设备列表、APK 仓库、批量安装、同版本跳过、并发、干跑 / 强制 / 自启、四维统计、历史 CSV、回滚 | ✅ 已实现 |
+| M1.1 自动更新 | 插入自动装（监听）、定时窗口、版本落后看板、灰度发布 | ✅ 已实现 |
+| 1.2 体验增补 | 目录变动自动刷新仓库、失败原因说明、未授权设备提示 | ✅ 已实现 |
+| M2 运维增强 | 批量卸载 / 清数据 / 强停、批量 Shell、设备信息、分组标签、签名校验 | 后续 |
+| M3 诊断可视化 | logcat、截图 / 投屏、审计日志（失败诊断已以轻量方式落地） | 后续 |
+| M4 规模化与集成 | 托盘常驻、多配置档案、REST API、远程中继 | 可选 |
 
-1. **APK 仓库**由 exe 同目录的 `apk-repository.json` 维护，目录扫描和拖拽添加的条目一视同仁（首次启动会自动从当前 APK 目录导入一次，旧版 `ExtraApkPaths` 自动迁移过来）：
-   - **APK 目录**：顶部多行文本框，**一行一个目录**，可直接手填，也可点「添加目录...」追加文件夹（不覆盖已有目录）；旧版单目录配置 `ApkDirectory` 会自动迁移为 `ApkDirectories`。
-   - **扫描目录**：按**全部已配置目录**同步目录来源条目（新增 / 更新 / 移除），某个目录从列表移除后只清理该目录的条目，手动添加的 APK 不受影响；勾选「扫描子目录」可递归。
-   - **拖拽添加**：从资源管理器把 `.apk` 文件或文件夹拖进「APK 仓库」，只记录路径不移动文件，增量写入仓库文件。
-   - **右键菜单**：「从仓库移除条目（保留文件）」或「删除条目并删除文件（永久，二次确认）」，两类条目都可操作；「刷新仓库」只校验文件存在并刷新变化过的元数据，不重新枚举目录。
-   - **目录变动自动刷新**（`AutoRefreshRepository`，默认开，可在设置页关闭）：往已配置的 APK 目录拷入 / 替换 / 删除 `.apk` 后，约 1.5 秒防抖后自动同步仓库（新增 / 更新 / 移除），不用再点「刷新仓库」；安装进行中触发的变动会等安装结束后自动同步。
-   - 仓库文件缓存包名/版本/大小，仅在文件大小或修改时间变化时才重新调用 aapt 解析。
-2. 插上 USB 设备（需开启 USB 调试并在设备上点"允许"），点"刷新设备"。设备列表里橙色「未授权·点允许」行表示还没在设备屏幕上点「允许 USB 调试」，鼠标悬停有说明，状态栏与日志也会提示；授权后（监听模式 / 刷新设备）会自动识别，无需重插。
-3. 勾选目标设备和要装的 APK，设置并发数（默认 1 最稳）。
-4. 需要时勾选选项：强制重装 / 跳过版本检测 / 干跑预览 / 装完自启。
-5. 点"开始安装"，底部"日志"实时输出每台结果，"统计"页给四维汇总，"历史"页可追溯。
-6. 回滚：勾选旧版 APK → 点"回滚（先卸载）"→ 确认数据丢失警告。
-
-行为与归档脚本一致：同版本自动跳过、个别失败不影响其他设备、CSV 历史格式兼容。
-
-**失败原因说明**：安装失败时，日志 / 统计「失败明细」/ 历史 CSV 的详情会保留 adb 原始输出，并追加「原因：……；建议：……」的人话说明（例如 `INSTALL_FAILED_UPDATE_INCOMPATIBLE` → 签名不一致，先卸载旧版或换同签名包；`INSTALL_FAILED_VERSION_DOWNGRADE` → 设备上版本更高；`INSTALL_FAILED_INSUFFICIENT_STORAGE` → 存储空间不足；设备离线/未授权/超时等连接问题也会归类）。
-
-## M1.1 自动更新使用说明
-
-在「设置」→「自动更新」区块开启：
-
-- **监听模式**（`AutoWatchEnabled`）：轮询 `adb devices`（间隔 `WatchIntervalSeconds`，默认 3 秒）；插入新设备后等待 `AutoWatchDebounceSeconds`（默认 5 秒，等授权/系统就绪）仍在线则自动检查并更新。拔掉重插会再次触发；失败不会自动重试；手动安装任务进行中会自动让路。
-- **定时窗口**（`AutoScheduleEnabled`）：每隔 `AutoScheduleMinutes`（默认 30 分钟）对所有在线设备检查一次更新。
-- **灰度发布**（`AutoCanaryCount`）：超过 N 台时先推 N 台，灰度批全部无失败才推剩余设备，有失败立即停止全量推送；0=关闭。
-- **自动更新目标**：APK 仓库里每个包名**版本最高**的那个 APK；解析失败的 APK 不参与；已隐藏的设备自动跳过。
-- 行为固定为安全口径：同版本跳过、不自动降级/回滚、不强制重装；可选「自动更新装完启动 App」与「干跑（只记录不真装）」。
-- 自动更新的逐条结果写入日志（带 `[自动更新]` 前缀）和 `install-history.csv`，状态栏实时显示当前自动更新状态。
-
-**版本看板**（底部 Tab）：点「检查版本」对比所有可见在线设备与仓库每包最新版本的 `versionCode`，列出 落后 / 最新 / 未安装 / 未知；「更新落后设备」只对标记为落后的设备 × APK 执行安装（会二次确认），完成后自动重新检查。
-
-## 依赖
-
-- `adb.exe`：本机 `platform-tools`
-- `aapt.exe`：Android SDK build-tools
-
-程序会先自动探测常见安装位置（common_tools / Android SDK）。如果换机器后探测不到，点主界面右上角「设置」填写真实路径即可；留空表示恢复自动探测。设置页还会显示"当前解析"的实际路径（含仓库文件位置），并可用「检测」按钮验证 adb/aapt 是否可执行。
-
-设置保存在 exe 同目录的 `appsettings.json`，APK 仓库条目保存在同目录的 `apk-repository.json`，也可以直接编辑这些文件。
+「个人自用」场景的核心闭环已完整，M2–M4 属于「有需要再做」的增强项，详见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 历史
 
-项目的初版是一个 Bash 脚本，已归档到 `archive/adb-apk-batch.sh`，作为行为参考：GUI 的安装逻辑与它保持一致（同版本跳过、四维统计、失败跳过等）。样例历史数据在 `archive/install-history.sample.csv`。
+项目初版是一个 Bash 脚本，已归档到 [archive/adb-apk-batch.sh](archive/adb-apk-batch.sh)，作为行为参考：GUI 的安装逻辑与它保持一致（同版本跳过、四维统计、失败跳过等），共用 `install-history.csv` 格式；样例数据见 `archive/install-history.sample.csv`。
+
+## 许可
+
+[MIT](LICENSE)
