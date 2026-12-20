@@ -413,14 +413,58 @@ public sealed class MainForm : Form
         };
 
         var menu = new ContextMenuStrip();
-        menu.Items.Add("从仓库移除条目（保留文件）", null, (_, _) => RemoveSelectedEntries());
-        menu.Items.Add("删除条目并删除文件（永久）", null, (_, _) => DeleteSelectedApkFiles());
+        menu.Items.Add("全选", null, (_, _) => SetAllApkChecks(true));
+        menu.Items.Add("全不选", null, (_, _) => SetAllApkChecks(false));
+        menu.Items.Add("反选", null, (_, _) => InvertApkChecks());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("删除选中条目（保留文件）", null, (_, _) => RemoveSelectedEntries());
+        menu.Items.Add("删除选中条目并删除文件（永久）", null, (_, _) => DeleteSelectedApkFiles());
         menu.Opening += (_, _) =>
         {
-            var hasSelection = _apkList.SelectedItems.Count > 0;
-            foreach (ToolStripItem item in menu.Items) item.Enabled = hasSelection;
+            var hasItems = _apkList.Items.Count > 0;
+            var hasTargets = _apkList.CheckedItems.Count > 0 || _apkList.SelectedItems.Count > 0;
+            foreach (ToolStripItem item in menu.Items)
+            {
+                if (item is ToolStripSeparator) continue;
+                // 全选/全不选/反选只看有无条目；删除类还需要有目标（勾选或高亮选中）
+                item.Enabled = item.Text is "全选" or "全不选" or "反选" ? hasItems : hasTargets;
+            }
         };
         _apkList.ContextMenuStrip = menu;
+    }
+
+    /// <summary>全选 / 全不选：批量设置 APK 列表勾选状态。</summary>
+    private void SetAllApkChecks(bool isChecked)
+    {
+        if (_apkList.Items.Count == 0) return;
+        _apkList.BeginUpdate();
+        try
+        {
+            foreach (ListViewItem item in _apkList.Items) item.Checked = isChecked;
+        }
+        finally
+        {
+            _apkList.EndUpdate();
+        }
+        SetStatus(isChecked
+            ? $"已全选 {_apkList.Items.Count} 个 APK"
+            : $"已取消全部勾选（共 {_apkList.Items.Count} 个 APK）");
+    }
+
+    /// <summary>反选：勾选状态逐项取反。</summary>
+    private void InvertApkChecks()
+    {
+        if (_apkList.Items.Count == 0) return;
+        _apkList.BeginUpdate();
+        try
+        {
+            foreach (ListViewItem item in _apkList.Items) item.Checked = !item.Checked;
+        }
+        finally
+        {
+            _apkList.EndUpdate();
+        }
+        SetStatus($"已反选：当前勾选 {_apkList.CheckedItems.Count} / {_apkList.Items.Count} 个 APK");
     }
 
     private void AddDroppedApks(IEnumerable<string> drops)
@@ -476,11 +520,21 @@ public sealed class MainForm : Form
 
     private void RemoveSelectedEntries()
     {
-        var selected = SelectedApkInfos();
+        var selected = CheckedOrSelectedApkInfos();
         if (selected.Count == 0)
         {
-            LogLine("请先在 APK 列表里选中要移除的条目", Color.DimGray);
+            LogLine("请先勾选或选中要删除的 APK 条目", Color.DimGray);
             return;
+        }
+        if (selected.Count > 1)
+        {
+            var preview = string.Join(Environment.NewLine, selected.Take(8).Select(a => a.Path));
+            if (selected.Count > 8) preview += $"{Environment.NewLine}... 等共 {selected.Count} 个条目";
+            var confirm = MessageBox.Show(this,
+                $"将从仓库移除以下 {selected.Count} 个条目（APK 文件保留在磁盘上）：{Environment.NewLine}{Environment.NewLine}" +
+                $"{preview}{Environment.NewLine}{Environment.NewLine}确定继续？",
+                "删除条目确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+            if (confirm != DialogResult.Yes) return;
         }
         var paths = selected.Select(a => a.Path).ToList();
         var removed = _repo.Remove(paths);
@@ -493,10 +547,10 @@ public sealed class MainForm : Form
 
     private void DeleteSelectedApkFiles()
     {
-        var selected = SelectedApkInfos();
+        var selected = CheckedOrSelectedApkInfos();
         if (selected.Count == 0)
         {
-            LogLine("请先在 APK 列表里选中要删除的条目", Color.DimGray);
+            LogLine("请先勾选或选中要删除的 APK 条目", Color.DimGray);
             return;
         }
 
@@ -931,6 +985,13 @@ public sealed class MainForm : Form
             .Where(a => a != null)
             .Select(a => a!)
             .ToList();
+
+    /// <summary>右键删除目标：优先取已勾选的条目；一个都没勾选时退回高亮选中的行。</summary>
+    private List<ApkInfo> CheckedOrSelectedApkInfos()
+    {
+        var checkedApks = SelectedApks();
+        return checkedApks.Count > 0 ? checkedApks : SelectedApkInfos();
+    }
 
     private List<DeviceInfo> SelectedDevices() =>
         _deviceList.CheckedItems.Cast<ListViewItem>()
