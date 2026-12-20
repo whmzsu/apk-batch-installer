@@ -1,5 +1,25 @@
 # 变更记录
 
+## [1.4.1] — 历史 CSV 长期运行可靠性修复
+
+长期挂着定时窗口巡检时，`install-history.csv` 会无上限增长（每条「同版本跳过」都写一行，30 台 × 5 包 × 30 分钟一轮 ≈ 7200 行/天），而历史页用 `ReadAll()` 一次全量载入，文件一大就会卡死界面；同时 adb 多行错误输出会让一条 CSV 记录跨多个物理行，读回来错乱。本版修掉这两处，不新增功能。
+
+### 修复
+- **自动更新的「跳过」不写历史**：`InstallService` 增加可选参数 `recordSkipHistory`（默认 `true`），`AutoUpdateService` 传 `false`；成功与失败仍照常记录，手动安装的跳过记录不受影响。这是 CSV 写入量的主要来源
+- **CSV 换行转义**：`HistoryService.Quote` 把 `\r\n` / `\r` / `\n` 转成字面 `\n`，保证「一条记录 = 物理一行」；解析时还原成空格，表格单元格保持单行可读。列格式与归档脚本仍兼容
+- **历史页只加载尾部**：新增 `HistoryService.ReadRecent`（默认 2000 条），从文件尾部按 8KB 块倒扫、不把整个文件读进内存，返回 `HistoryPage(Rows, Truncated)` 标记是否还有更早记录；`MainForm.LoadHistory` 改用它，Tab 标题在截断时显示「历史（最近 2000 条）」。更早的记录完整保留在 CSV 里，可用 Excel 等工具查看
+- 倒扫解码时去掉 UTF-8 BOM 并丢弃文件中的不完整首行，避免表头被误判为数据行 / 中文半个字乱码
+
+### 测试
+- `HistoryServiceTests` 新增 5 项（换行转义与物理行数、尾部读取顺序与截断、无截断、空文件、中文长文本倒扫完整性）
+- `InstallServiceTests` 新增 2 项（`recordSkipHistory` 开/关）、`AutoUpdateServiceTests` 新增 2 项（自动更新不写跳过、失败仍写历史）
+- 全量 152 → **161 项通过**
+
+### 取舍
+- 未做按月分文件：会改变 `HistoryFile` 配置语义并割裂已有历史连续性；尾部读取 + 源头减量已解决卡顿，收益更大而风险更低
+
+- 版本号 1.4.0 → 1.4.1
+
 ## [1.4.0] — 网络 ADB N2（Android 11+ 配对 + mDNS）与 N3（局域网扫描）+ 线上发版
 
 ### 新增：N2 Android 11+ 无线调试配对与 mDNS 端口跟随

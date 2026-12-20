@@ -344,4 +344,42 @@ public class AutoUpdateServiceTests
         Assert.Equal(0, result.Total);
         Assert.NotNull(completed);
     }
+
+    [Fact]
+    public async Task RunTargets_DoesNotFloodHistoryWithSkips()
+    {
+        var adb = new FakeAdb { Devices = { Online("D1") } };
+        adb.Installed["D1"] = 10;                    // 与仓库版本相同 → 定时巡检只产生跳过
+        var ctx = MakeContext(adb, new[] { Apk("app.apk", code: 10) }, watch: false);
+        using var svc = new AutoUpdateService(() => ctx, () => false, () => DateTime.Now);
+        try
+        {
+            var result = await svc.RunTargetsAsync(ctx, adb.Devices.ToList(), "定时检查");
+
+            Assert.Equal(1, result.Skip);
+            var rows = ctx.History.ReadAll();
+            Assert.Empty(rows);                      // 一次 Append 都没有，文件根本不会创建
+        }
+        finally { if (File.Exists(ctx.History.FilePath)) File.Delete(ctx.History.FilePath); }
+    }
+
+    [Fact]
+    public async Task RunTargets_StillRecordsFailuresInHistory()
+    {
+        var adb = new FakeAdb { Devices = { Online("D1") } };
+        adb.FailOn.Add(("D1", "app.apk"));
+        var ctx = MakeContext(adb, new[] { Apk("app.apk") }, watch: false);
+        using var svc = new AutoUpdateService(() => ctx, () => false, () => DateTime.Now);
+        try
+        {
+            var result = await svc.RunTargetsAsync(ctx, adb.Devices.ToList(), "定时检查");
+
+            Assert.Equal(1, result.Fail);
+            var rows = ctx.History.ReadAll();
+            Assert.Equal(2, rows.Count);              // 表头 + 失败记录
+            Assert.Equal("失败", rows[1][1]);
+            Assert.Contains("INSTALL_FAILED_TEST", rows[1][7]);
+        }
+        finally { if (File.Exists(ctx.History.FilePath)) File.Delete(ctx.History.FilePath); }
+    }
 }

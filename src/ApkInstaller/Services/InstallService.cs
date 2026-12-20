@@ -13,23 +13,30 @@ public sealed class InstallService
     private readonly IApkSource _source;
     private readonly HistoryService _history;
     private readonly IReadOnlyList<ApkInfo>? _preParsedApks;
+    private readonly bool _recordSkipHistory;
 
     /// <param name="preParsedApks">
     /// 已解析好的 APK 元数据（如自动更新直接用仓库缓存的 LatestPerPackage 结果）。
     /// 传入后跳过 aapt 解析；为空时按 <see cref="IApkSource"/> 列出的路径逐个解析。
+    /// </param>
+    /// <param name="recordSkipHistory">
+    /// 是否把「同版本跳过」写进历史 CSV。自动更新每轮巡检都会产生大量 Skip，
+    /// 传 false 只保留成功/失败记录，避免 CSV 无限膨胀；手动安装默认 true。
     /// </param>
     public InstallService(
         IAdbClient adb,
         IApkParser parser,
         IApkSource source,
         HistoryService history,
-        IReadOnlyList<ApkInfo>? preParsedApks = null)
+        IReadOnlyList<ApkInfo>? preParsedApks = null,
+        bool recordSkipHistory = true)
     {
         _adb = adb;
         _parser = parser;
         _source = source;
         _history = history;
         _preParsedApks = preParsedApks;
+        _recordSkipHistory = recordSkipHistory;
     }
 
     /// <summary>APK 元数据准备完成后触发，参数为每个 APK 的解析结果。</summary>
@@ -115,7 +122,8 @@ public sealed class InstallService
             summary.Add(result);
             progress?.Report(result);
 
-            if (!options.DryRun && result.Status != InstallStatus.Will)
+            if (!options.DryRun && result.Status != InstallStatus.Will &&
+                (_recordSkipHistory || result.Status != InstallStatus.Skip))
             {
                 var apk = apks.FirstOrDefault(a => a.Name == result.ApkName);
                 _history.Append(result, apk);

@@ -21,6 +21,7 @@ public sealed class MainForm : Form
     private readonly RichTextBox _log = new();
     private readonly DataGridView _statsGrid = new();
     private readonly DataGridView _historyGrid = new();
+    private TabPage _historyPage = null!;
     private readonly ToolStripStatusLabel _statusLabel = new() { Text = "就绪" };
     private readonly Button _btnRefresh = new();
     private readonly Button _btnNetwork = new();
@@ -1609,8 +1610,8 @@ public sealed class MainForm : Form
         _historyGrid.AllowUserToAddRows = false;
         _historyGrid.RowHeadersVisible = false;
         _historyGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-        var page = new TabPage("历史") { Controls = { _historyGrid } };
-        _tabs.TabPages.Add(page);
+        _historyPage = new TabPage("历史") { Controls = { _historyGrid } };
+        _tabs.TabPages.Add(_historyPage);
     }
 
     /// <summary>「添加目录...」选择文件夹后追加一行，不覆盖已有目录。</summary>
@@ -2173,7 +2174,14 @@ public sealed class MainForm : Form
 
     private void LoadHistory()
     {
-        var rows = _history.ReadAll();
+        // 只从 CSV 尾部读最近若干条：定时窗口长期运行后文件可能有几十万行，
+        // 全量 ReadAll 会把 UI 线程卡死；更早的记录仍完整保留在文件里。
+        var page = _history.ReadRecent();
+        if (_historyPage != null)
+            _historyPage.Text = page.Truncated
+                ? $"历史（最近 {HistoryService.DefaultMaxRecords} 条）"
+                : "历史";
+        var rows = page.Rows;
         _historyGrid.DataSource = null;
         _historyGrid.Columns.Clear();
         _historyGrid.Rows.Clear();

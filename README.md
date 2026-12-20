@@ -132,6 +132,12 @@
 
 安装失败时，结果的「详情」在 adb 原始输出后追加「原因：……；建议：……」，日志、统计「失败明细」、历史 CSV 同步带出。覆盖常用的 `INSTALL_FAILED_*` / `INSTALL_PARSE_FAILED_*` 错误码（签名不一致、版本降级、存储不足、架构不匹配、系统限制 USB 安装、用户取消、校验超时等）以及未授权 / 离线 / 找不到设备 / 超时 / 连接中断等连接类问题；未收录的错误码会原样标出并给通用建议。
 
+### 历史记录
+
+`install-history.csv` 与归档脚本同格式（时间/结果/设备/包名/版本码/版本名/APK/详情）。手动安装的 成功 / 失败 / 跳过 都会记录；**自动更新每轮巡检产生的「同版本跳过」不写入**（否则长期定时运行会让文件迅速膨胀），成功与失败仍照常记录。adb 多行输出在写入时转义换行，保证一条记录占一个物理行。
+
+底部「历史」页只从文件尾部读取最近 **2000 条**，不把整个 CSV 载入内存；文件更大时 Tab 标题会显示「历史（最近 2000 条）」，更早的记录仍完整保留在文件里，可直接用 Excel 等工具查看。
+
 ### 设置
 
 主界面右上角「设置」可配置：adb / aapt 路径（含检测与恢复自动探测）、APK 目录相关、扫描子目录、目录变动自动刷新、历史 / 仓库文件位置、并发数、默认选项、自动更新全部参数、网络 ADB（重连间隔、转无线端口、无线安装超时、mDNS 自动连接与轮询、局域网扫描开关与探测参数）。设置保存在 exe 同目录的 `appsettings.json`，保存后立即生效；设置页底部的「当前解析」显示实际使用的 adb / aapt / 仓库文件完整路径。
@@ -144,7 +150,7 @@
 |---|---|
 | `appsettings.json` | 设置；首次运行自动生成，也可手工编辑 |
 | `apk-repository.json` | APK 仓库条目与元数据缓存（路径、来源 Directory/Manual、大小、修改时间、包名、版本） |
-| `install-history.csv` | 安装历史，与归档脚本格式兼容 |
+| `install-history.csv` | 安装历史，与归档脚本格式兼容；自动更新的「跳过」不写入，历史页只显示最近 2000 条 |
 | `network-adb.json` | 已保存的网络设备（host / port / 自动重连开关 / 硬件序列号 / 型号 / 最后在线）；损坏时自动备份为 `.corrupt` 并按空列表启动 |
 
 `appsettings.json` 主要字段：
@@ -184,6 +190,7 @@
 - 监听 / 定时依赖程序保持打开，不常驻托盘，也不自启。
 - 不自动降级、不自动重试；回滚需手动操作并会清除应用数据。
 - 同一包名存在多个版本时，安装仅取最新版本。
+- 底部「历史」页只展示最近 2000 条记录（文件本身不裁剪）；自动更新的「同版本跳过」不写入历史。
 - 部分国产 ROM 需要在开发者选项中额外打开「USB 安装」开关，否则会报 `INSTALL_FAILED_USER_RESTRICTED`。
 - 定位为个人 / 小团队维护几十台自用设备，不提供多用户、权限体系或 REST API。
 
@@ -241,15 +248,15 @@ dotnet publish src/ApkInstaller/ApkInstaller.csproj -c Release -o publish
 
 | 工作流 | 触发 | 结果 |
 |---|---|---|
-| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | push 到 `master` / PR / 手动 | 编译 → 152 项单测 → `dotnet publish`，上传 CI 预发布 exe 与测试结果 |
+| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | push 到 `master` / PR / 手动 | 编译 → 161 项单测 → `dotnet publish`，上传 CI 预发布 exe 与测试结果 |
 | [`.github/workflows/release.yml`](.github/workflows/release.yml) | push `v*` 标签，或 Actions 手动填版本号 | 编译测试 → 单文件 exe → `SHA256SUMS.txt` + 配置模板 → `gh release create --generate-notes` 创建 Release |
 
 ```bash
 git push origin master
-git tag v1.4.0 && git push origin v1.4.0   # 触发线上发版
+git tag v1.4.1 && git push origin v1.4.1   # 触发线上发版
 ```
 
-也可以在 Actions → Release → Run workflow 里填 `1.4.0`，工作流自动建 `v1.4.0` 标签并发版。版本号经 `-p:Version` 写进 exe 的 ProductVersion；`contents: write` 用仓库自带的 `GITHUB_TOKEN`，无需额外密钥。详见 [.github/workflows/README.md](.github/workflows/README.md)。
+也可以在 Actions → Release → Run workflow 里填 `1.4.1`，工作流自动建 `v1.4.1` 标签并发版。版本号经 `-p:Version` 写进 exe 的 ProductVersion；`contents: write` 用仓库自带的 `GITHUB_TOKEN`，无需额外密钥。详见 [.github/workflows/README.md](.github/workflows/README.md)。
 
 ## 路线图
 
@@ -261,6 +268,7 @@ git tag v1.4.0 && git push origin v1.4.0   # 触发线上发版
 | 1.3 网络 ADB（N1） | 手动添加 IP+端口、USB 一键转无线、后台自动重连、切回 USB、无线标识与去重 | ✅ 已实现 |
 | 1.3.1 可靠性修复 | 统一任务忙信号、后台解析 aapt 不卡界面、发布链与 Release、仓库损坏备份、回滚重复卸载 | ✅ 已实现 |
 | 1.4 网络 ADB N2 / N3 | Android 11+ 配对 + mDNS 随机端口跟随、局域网 /24 扫描批量发现、GitHub Actions 线上发版 | ✅ 已实现 |
+| 1.4.1 可靠性修复 | 自动更新的跳过不写历史、CSV 换行转义、历史页尾部读取（最近 2000 条） | ✅ 已实现 |
 | M2 运维增强 | 批量卸载 / 清数据 / 强停、批量 Shell、设备信息、分组标签、签名校验 | 后续 |
 | M3 诊断可视化 | logcat、截图 / 投屏、审计日志（失败诊断已以轻量方式落地） | 后续 |
 | M4 规模化与集成 | 托盘常驻、多配置档案、REST API、远程中继 | 可选 |

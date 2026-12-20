@@ -251,4 +251,50 @@ public class InstallServiceTests
 
         Assert.Equal(3, adb.LaunchCalls.Count);
     }
+
+    [Fact]
+    public async Task RecordSkipHistoryFalse_OmitsSkips_ButKeepsOkAndFail()
+    {
+        var historyFile = Path.Combine(Path.GetTempPath(), $"apk-skip-{Guid.NewGuid():N}.csv");
+        try
+        {
+            var adb = new FakeAdb();
+            adb.Installed["D1"] = 10;                       // 同版本 → 跳过
+            adb.FailOn.Add(("D3", "app.apk"));               // 失败
+            var apks = new[] { MakeApk("app.apk") };
+            var svc = new InstallService(adb, new StubParser(apks),
+                new MemorySource(apks[0].Path), new HistoryService(historyFile),
+                recordSkipHistory: false);
+
+            var summary = await svc.RunAsync(Devices, new InstallOptions());
+
+            Assert.Equal(1, summary.Skip);
+            Assert.Equal(1, summary.Ok);
+            Assert.Equal(1, summary.Fail);
+            var rows = new HistoryService(historyFile).ReadAll();
+            Assert.Equal(3, rows.Count);                    // 表头 + 成功 + 失败
+            Assert.DoesNotContain(rows, r => r.Length > 1 && r[1] == "跳过");
+        }
+        finally { if (File.Exists(historyFile)) File.Delete(historyFile); }
+    }
+
+    [Fact]
+    public async Task RecordSkipHistoryTrue_WritesSkips()
+    {
+        var historyFile = Path.Combine(Path.GetTempPath(), $"apk-skip-{Guid.NewGuid():N}.csv");
+        try
+        {
+            var adb = new FakeAdb();
+            adb.Installed["D1"] = 10;
+            var apks = new[] { MakeApk("app.apk") };
+            var svc = new InstallService(adb, new StubParser(apks),
+                new MemorySource(apks[0].Path), new HistoryService(historyFile));
+
+            await svc.RunAsync(Devices, new InstallOptions());
+
+            var rows = new HistoryService(historyFile).ReadAll();
+            Assert.Contains(rows, r => r.Length > 1 && r[1] == "跳过");
+        }
+        finally { if (File.Exists(historyFile)) File.Delete(historyFile); }
+    }
 }

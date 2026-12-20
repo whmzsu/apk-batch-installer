@@ -261,7 +261,10 @@ public sealed class AutoUpdateService : IDisposable
 
         // ctx.Apks 已是仓库元数据缓存里解析好的最新包，直接复用，避免每轮重复跑一遍 aapt
         var source = new ListApkSource(apks.Select(a => a.Path).ToList());
-        var installer = new InstallService(ctx.Adb, ctx.Parser, source, ctx.History, preParsedApks: apks);
+        // 定时巡检每轮都会产生大量「同版本跳过」，写进 CSV 只会无限膨胀且无诊断价值；
+        // 成功与失败仍照常记录，手动安装的跳过记录不受影响。
+        var installer = new InstallService(ctx.Adb, ctx.Parser, source, ctx.History,
+            preParsedApks: apks, recordSkipHistory: false);
         var options = new InstallOptions
         {
             Jobs = Math.Max(1, ctx.Jobs),
