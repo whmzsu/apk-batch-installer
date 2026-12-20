@@ -15,6 +15,7 @@ public sealed class MainForm : Form
     private ApkParser _parser = null!;
     private HistoryService _history = null!;
     private ApkRepository _repo = null!;
+    private DeviceLabelStore _labels = null!;
 
     private readonly ListView _deviceList = new();
     private readonly ListView _apkList = new();
@@ -84,6 +85,18 @@ public sealed class MainForm : Form
     public MainForm()
     {
         _settings = AppSettings.Load();
+        _labels = new DeviceLabelStore(_settings.ResolvedDeviceLabelFile);
+        _labels.Changed += () =>
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired)
+            {
+                try { BeginInvoke(new Action(RefreshDeviceLabelColumns)); }
+                catch (InvalidOperationException) { }
+                return;
+            }
+            RefreshDeviceLabelColumns();
+        };
 
         Text = $"APK 批量安装器  v{typeof(MainForm).Assembly.GetName().Version}";
         Width = 1180;
@@ -120,6 +133,7 @@ public sealed class MainForm : Form
         Shown += (_, _) =>
         {
             ApplyColumnWidths();
+            if (_labels.LoadWarning != null) LogLine(_labels.LoadWarning, Color.Orange);
             if (_networkAdb?.LoadWarning != null) LogLine(_networkAdb.LoadWarning, Color.Orange);
             if (_networkAdb is { TargetCount: > 0 })
                 LogLine($"网络设备：已加载 {_networkAdb.TargetCount} 个保存的无线设备，后台自动重连", Color.DimGray);
@@ -300,38 +314,60 @@ public sealed class MainForm : Form
         item.SubItems.Add("");
         item.SubItems.Add("");
         item.SubItems.Add("");
+        item.SubItems.Add("");
         ApplyDeviceItem(item, device);
         return item;
     }
 
-    /// <summary>统一刷新设备行的状态文字/颜色/提示（未授权橙色并带指导提示）。</summary>
+    /// <summary>统一刷新设备行的状态文字/别名/分组/颜色/提示（未授权橙色并带指导提示）。</summary>
     private void ApplyDeviceItem(ListViewItem item, DeviceInfo device)
     {
         item.Tag = device;
-        while (item.SubItems.Count < 4) item.SubItems.Add("");
+        while (item.SubItems.Count < 5) item.SubItems.Add("");
         var isNetwork = NetworkAdbTarget.IsNetworkSerial(device.Serial);
+        var label = _labels.Resolve(device.Serial, ResolveHwSerial(device.Serial));
         item.SubItems[1].Text = DeviceStateText(device.State, device.Serial);
-        item.SubItems[2].Text = device.Model ?? "";
-        item.SubItems[3].Text = device.AndroidVersion ?? "";
+        // 别名留空时自动用 adb 读到的型号（ro.product.model），无需手工录入
+        item.SubItems[2].Text = label?.DisplayName(device.Model) ?? device.Model ?? "";
+        item.SubItems[3].Text = label?.GroupAndTagsText() ?? "";
+        item.SubItems[4].Text = device.AndroidVersion ?? "";
+        string tip;
         if (device.State == "unauthorized")
         {
             item.ForeColor = Color.DarkOrange;
-            item.ToolTipText = isNetwork
+            tip = isNetwork
                 ? $"网络设备 {device.Serial} 未授权：请在设备上确认调试授权，或重新用 USB 授权后再试。"
                 : UnauthorizedTip;
         }
         else if (isNetwork)
         {
             item.ForeColor = device.State == "offline" ? Color.Gray : SystemColors.ControlText;
-            item.ToolTipText = $"网络 ADB 设备：{device.Serial}（在「网络设备...」中管理连接、断开与自动重连）";
+            tip = $"网络 ADB 设备：{device.Serial}（在「网络设备...」中管理连接、断开与自动重连）";
             _loggedUnauthorized.Remove(device.Serial);
         }
         else
         {
             item.ForeColor = device.State == "offline" ? Color.Gray : SystemColors.ControlText;
-            item.ToolTipText = device.State == "offline" ? "设备离线：检查 USB 线/接口，或重新插拔" : "";
+            tip = device.State == "offline" ? "设备离线：检查 USB 线/接口，或重新插拔" : "";
             _loggedUnauthorized.Remove(device.Serial);
         }
+        item.ToolTipText = string.IsNullOrEmpty(tip)
+            ? BuildLabelTip(device, label)
+            : tip + Environment.NewLine + BuildLabelTip(device, label);
+    }
+
+    /// <summary>悬停提示里给出别名、型号、分组、标签、硬件序列号与 adb 序列号。</summary>
+    private string BuildLabelTip(DeviceInfo device, DeviceLabel? label)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(label?.Alias)) parts.Add($"别名: {label!.Alias}");
+        if (!string.IsNullOrWhiteSpace(device.Model)) parts.Add($"型号: {device.Model}");
+        if (!string.IsNullOrWhiteSpace(label?.Group)) parts.Add($"分组: {label!.Group}");
+        if (label is { Tags.Count: > 0 }) parts.Add($"标签: {string.Join(", ", label.Tags)}");
+        var hw = ResolveHwSerial(device.Serial);
+        if (!string.IsNullOrWhiteSpace(hw)) parts.Add($"硬件序列号: {hw}");
+        parts.Add($"序列号: {device.Serial}");
+        return string.Join("  |  ", parts);
     }
 
     /// <summary>增量插入/更新设备行（不重置其他行勾选）。</summary>
@@ -375,6 +411,7 @@ public sealed class MainForm : Form
             return;
         }
         UpsertDeviceRow(device, autoCheck: true);
+        EnrichDevicePropsAsync(new[] { device });
         ReportUnauthorized(new[] { device });
         UpdateAutoStatus();
     }
@@ -499,6 +536,82 @@ public sealed class MainForm : Form
                     string.Equals(x.Endpoint, d.Serial, StringComparison.OrdinalIgnoreCase));
                 if (t != null && !string.IsNullOrWhiteSpace(t.Model)) d.Model = t.Model;
             }
+        }
+    }
+
+    /// <summary>不额外跑 adb：先看 USB 去重缓存，再看已保存网络设备的硬件序列号。</summary>
+    private string? ResolveHwSerial(string serial)
+    {
+        if (_usbHwCache.TryGetValue(serial, out var hw)) return hw;
+        var target = _networkAdb?.GetTargets().FirstOrDefault(t =>
+            string.Equals(t.Endpoint, serial, StringComparison.OrdinalIgnoreCase));
+        return target?.HwSerial;
+    }
+
+    /// <summary>标签数据变化后只重绘设备行的别名/分组列与提示，不重建列表、不动勾选状态。</summary>
+    private void RefreshDeviceLabelColumns()
+    {
+        if (IsDisposed) return;
+        _deviceList.BeginUpdate();
+        try
+        {
+            foreach (ListViewItem item in _deviceList.Items)
+                if (item.Tag is DeviceInfo d) ApplyDeviceItem(item, d);
+        }
+        finally
+        {
+            _deviceList.EndUpdate();
+        }
+    }
+
+    /// <summary>
+    /// 后台补读 adb 的 ro.product.model / ro.build.version.release。
+    /// adb devices 不带型号，之前只有网络设备从 network-adb.json 补，USB 设备的型号/Android 列一直空白；
+    /// 这里限流并发读取，完成后回 UI 线程增量刷新行（不重置勾选），同时把型号缓存进标签记录。
+    /// </summary>
+    private async void EnrichDevicePropsAsync(IReadOnlyList<DeviceInfo> snapshot)
+    {
+        var todo = snapshot
+            .Where(d => d.IsOnline && string.IsNullOrWhiteSpace(d.Model))
+            .GroupBy(d => d.Serial, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
+        if (todo.Count == 0) return;
+
+        try
+        {
+            using var gate = new SemaphoreSlim(4, 4);
+            var results = await Task.WhenAll(todo.Select(async d =>
+            {
+                await gate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    var (model, android) = await _adb.GetDevicePropsAsync(d.Serial).ConfigureAwait(false);
+                    return (Device: d, Model: model, Android: android);
+                }
+                catch { return (Device: d, Model: (string?)null, Android: (string?)null); }
+                finally { gate.Release(); }
+            })).ConfigureAwait(true);
+
+            var cacheChanged = false;
+            foreach (var (d, model, android) in results)
+            {
+                if (string.IsNullOrWhiteSpace(model)) continue;
+                d.Model = model;
+                d.AndroidVersion = android;
+                var label = _labels.Resolve(d.Serial, ResolveHwSerial(d.Serial));
+                if (label != null && !string.Equals(label.Model, model, StringComparison.Ordinal))
+                {
+                    label.Model = model;
+                    cacheChanged = true;
+                }
+                UpsertDeviceRow(d, autoCheck: false);
+            }
+            if (cacheChanged) _labels.Save();
+        }
+        catch (Exception ex)
+        {
+            LogLine($"读取设备型号失败（不影响安装）：{ex.Message}", Color.DimGray);
         }
     }
 
@@ -1065,11 +1178,12 @@ public sealed class MainForm : Form
         _deviceList.FullRowSelect = true;
         _deviceList.MultiSelect = true;
         _deviceList.ShowItemToolTips = true;
-        _deviceList.Columns.Add("序列号", 140);
-        _deviceList.Columns.Add("状态", 140);
-        _deviceList.Columns.Add("型号", 75);
+        _deviceList.Columns.Add("序列号", 120);
+        _deviceList.Columns.Add("状态", 110);
+        _deviceList.Columns.Add("别名 / 型号", 110);
+        _deviceList.Columns.Add("分组 · 标签", 110);
         _deviceList.Columns.Add("Android", 55);
-        _deviceSizer = new ListViewColumnSizer(_deviceList, new[] { 140, 140, 75, 55 });
+        _deviceSizer = new ListViewColumnSizer(_deviceList, new[] { 120, 110, 110, 110, 55 });
 
         // 右键先选中光标下的行，与 APK 列表行为一致
         _deviceList.MouseDown += (_, e) =>
@@ -1098,6 +1212,10 @@ public sealed class MainForm : Form
         menu.Items.Add(AddMenuItem("全不选", () => SetAllDeviceChecks(false), "check-all"));
         menu.Items.Add(AddMenuItem("反选", InvertDeviceChecks, "check-all"));
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(AddMenuItem("编辑别名 / 分组 / 标签...", OpenDeviceLabelForm, "always"));
+        var groupMenu = new ToolStripMenuItem("按分组勾选") { Tag = "groups" };
+        menu.Items.Add(groupMenu);
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(AddMenuItem("删除高亮设备（仅隐藏，不卸载）", IgnoreSelectedDevices, "selected"));
         menu.Items.Add(AddMenuItem("删除勾选设备（仅隐藏，不卸载）", IgnoreCheckedDevices, "checked"));
         menu.Items.Add(new ToolStripSeparator());
@@ -1111,6 +1229,12 @@ public sealed class MainForm : Form
             var hasChecked = _deviceList.CheckedItems.Count > 0;
             var hasSelected = _deviceList.SelectedItems.Count > 0;
             var hasHidden = _settings.IgnoredDeviceSerials.Count > 0;
+            groupMenu.DropDownItems.Clear();
+            foreach (var group in _labels.Groups)
+            {
+                var captured = group;
+                groupMenu.DropDownItems.Add(new ToolStripMenuItem(group, null, (_, _) => CheckGroup(captured)));
+            }
             foreach (ToolStripItem item in menu.Items)
             {
                 if (item is ToolStripSeparator) continue;
@@ -1120,6 +1244,7 @@ public sealed class MainForm : Form
                     "checked" => hasChecked,
                     "selected" => hasSelected,
                     "restore" => hasHidden,
+                    "groups" => _labels.Groups.Count > 0,
                     "always" => true,
                     _ => false,
                 };
@@ -1127,6 +1252,50 @@ public sealed class MainForm : Form
             restoreItem.Text = hasHidden ? $"恢复已隐藏设备（{_settings.IgnoredDeviceSerials.Count}）" : "恢复已隐藏设备";
         };
         _deviceList.ContextMenuStrip = menu;
+    }
+
+    /// <summary>打开别名 / 分组 / 标签编辑对话框；任务忙时拒绝，避免编辑期间列表被安装流程刷新。</summary>
+    private void OpenDeviceLabelForm()
+    {
+        if (_taskBusy.IsBusy)
+        {
+            MessageBox.Show(this, "安装或自动更新任务进行中，请等任务结束后再编辑设备标注。",
+                "设备标注", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        var devices = _deviceList.Items.Cast<ListViewItem>()
+            .Select(i => i.Tag as DeviceInfo)
+            .Where(d => d != null)
+            .Select(d => d!)
+            .ToList();
+        var selected = _deviceList.SelectedItems.Cast<ListViewItem>()
+            .Select(i => (i.Tag as DeviceInfo)?.Serial)
+            .Where(s => s != null)
+            .Select(s => s!)
+            .ToList();
+        using var dlg = new DeviceLabelForm(_labels, devices, selected, ResolveHwSerial);
+        dlg.ShowDialog(this);
+    }
+
+    /// <summary>只勾选指定分组的在线设备（其余取消勾选），便于按分组批量安装/灰度。</summary>
+    private void CheckGroup(string group)
+    {
+        _deviceList.BeginUpdate();
+        try
+        {
+            foreach (ListViewItem item in _deviceList.Items)
+            {
+                if (item.Tag is not DeviceInfo d) continue;
+                var label = _labels.Resolve(d.Serial, ResolveHwSerial(d.Serial));
+                item.Checked = d.IsOnline && label != null &&
+                               string.Equals(label.Group, group, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        finally
+        {
+            _deviceList.EndUpdate();
+        }
+        SetStatus($"已按分组「{group}」勾选 {_deviceList.CheckedItems.Count} 台在线设备");
     }
 
     /// <summary>全选 / 全不选：仅在线设备可勾选（离线设备勾选也装不了）。</summary>
@@ -1784,6 +1953,8 @@ public sealed class MainForm : Form
                       (unauthorized > 0 ? $"，{unauthorized} 台未授权（请在手机/平板屏幕上点「允许 USB 调试」）" : "") +
                       (hiddenCount > 0 ? $"（已隐藏 {hiddenCount} 台）" : ""));
             UpdateAutoStatus();
+            // 型号/Android 版本走后台 adb getprop 补读，读完增量刷新行，不阻塞界面
+            EnrichDevicePropsAsync(visible);
         }
         catch (Exception ex)
         {

@@ -32,6 +32,7 @@ M1.1 / 1.2 在此骨架上增加的服务（均不反向依赖 UI）：
 - `ApkRepository`：仓库文件 `apk-repository.json` 的读写、元数据缓存、按目录增量同步
 - `RepositoryWatcher`：`FileSystemWatcher` 监听已配置 APK 目录，防抖后回调 UI 做增量同步
 - `InstallFailureDiagnoser`：把 adb 输出中的错误码 / 连接问题翻译成「原因 + 建议」，包在 `InstallService` 的失败结果里
+- `DeviceLabelStore`（1.5.0）：`device-labels.json` 读写设备别名 / 分组 / 标签，按 serial → 硬件序列号解析并迁移主键；`Changed` 事件让 UI 只重绘标注列。型号 / Android 版本由 `MainForm.EnrichDevicePropsAsync` 后台限流读 `getprop` 增量补齐，`DeviceLabelForm` 负责编辑
 
 ## 三条核心决策
 

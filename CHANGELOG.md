@@ -1,5 +1,26 @@
 # 变更记录
 
+## [1.5.0] — 设备别名 / 分组 / 标签（M2 首项）
+
+几十台设备靠 adb 序列号认不出谁是谁，本次加入本机标注，并把 adb 型号读取补齐。
+
+### 新增
+- **标注数据**：`Models/DeviceLabel`（Serial / HwSerial / Model / Alias / Group / Tags）与 `Services/DeviceLabelStore`，持久化到 `device-labels.json`（原子写 + 损坏 `.corrupt` 备份，与 `network-adb.json` 同风格）；`AppSettings.DeviceLabelFile` 可改路径
+- **别名自动取型号**：`adb shell getprop ro.product.model` / `ro.build.version.release` 原本只给网络设备读元数据，USB 设备的「型号 / Android」两列一直空白。新增 `MainForm.EnrichDevicePropsAsync` 后台限流并发（4）补读，回 UI 线程增量刷新行、不重置勾选；别名留空即自动显示型号，也可点「用型号填充」改成自定义名字
+- **端口/通道跟随**：标注以 adb serial 为主键，另存硬件序列号；`Resolve` 先按 serial 再按硬件号，Android 11+ 无线调试端口轮换或 USB↔无线切换后仍能认出同一台设备并自动迁移主键
+- **界面**：设备列表改为「序列号 / 状态 / 别名·型号 / 分组·标签 / Android」5 列，悬停提示给出别名、型号、分组、标签、硬件序列号与序列号
+- **对话框**：`Views/DeviceLabelForm` —— 单台设别名、分组、标签；勾选多台时批量覆盖分组与标签（各自别名保留）；「用型号填充」「清除选中设备标注」；分组下拉可选已有或填新分组
+- **按分组勾选**：设备列表右键新增「按分组勾选」动态子菜单，只勾选该组在线设备，便于按分组批量安装 / 灰度；另有「编辑别名 / 分组 / 标签...」入口，任务忙时拒绝打开
+- 标注变化时只重绘设备行的相关列（`Changed` 事件 → `RefreshDeviceLabelColumns`），不重建列表、不动勾选状态
+
+### 测试
+- 新增 `DeviceLabelStoreTests` 15 项：DisplayName 回退、分组标签文本、Normalize/ParseTags、持久化往返、损坏备份、无效条目、大小写不敏感查找、硬件号兜底、端口迁移、整体替换/删除、Groups/Tags 排序去重、Changed、Clone
+- 另用最小 WinForms 工程验证对话框布局：5 列总宽 784 = 客户区宽度，全部按钮/标签无裁切，带设备进入时别名框自动启用
+- 全量 161 → **176 项通过**
+
+### 文档
+- README / ROADMAP / ARCHITECTURE / 工作流说明同步；版本号 1.4.2 → 1.5.0
+
 ## [1.4.2] — 修复高缩放下「扫描子目录」文字被裁
 
 ### 修复

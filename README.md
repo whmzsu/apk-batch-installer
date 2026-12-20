@@ -14,7 +14,7 @@
 
 - **批量安装**：多设备并发（默认 1，最稳）、同版本自动跳过、单台失败不影响其余设备、干跑预览、强制重装、跳过版本检测、装完自动启动 App
 - **APK 仓库**：多目录（一行一个）、扫描子目录、拖拽入库（只记路径不移动文件）、JSON 持久化与元数据缓存、文件变动自动刷新、大小/路径排序、右键批量操作
-- **设备管理**：在线 / 未授权 / 离线状态、未授权橙色提示与操作引导、隐藏干扰设备、全选 / 反选
+- **设备管理**：在线 / 未授权 / 离线状态、未授权橙色提示与操作引导、隐藏干扰设备、全选 / 反选；**别名（留空自动用 adb 读到的型号）/ 分组 / 标签**与按分组批量勾选
 - **网络 ADB（无线调试）**：手动添加 IP + 端口（支持批量粘贴）、USB 一键转无线、已保存设备后台自动重连（退避 5→60 秒）、切回 USB、同设备 USB/无线折叠去重；Android 11+ 无线调试配对 + mDNS 随机端口自动跟随、局域网 5555 扫描批量发现
 - **自动更新**：监听插入自动装、定时窗口巡检、版本落后看板、灰度发布（灰度批零失败才全量）
 - **结果可追溯**：四维统计（总计 / 按设备 / 按 APK / 失败明细）、历史 CSV、实时日志
@@ -26,7 +26,7 @@
 
 主界面三栏 + 底部标签页：
 
-- **左：设备列表** —— 序列号 / 状态 / 型号 / Android 版本，行首勾选框为操作对象；右键可全选、反选、隐藏设备（不影响设备本身）
+- **左：设备列表** —— 序列号 / 状态 / 别名·型号 / 分组·标签 / Android 版本，行首勾选框为操作对象；右键可全选、反选、按分组勾选、编辑别名/分组/标签、隐藏设备（不影响设备本身）
 - **中：APK 仓库** —— APK 文件 / 包名 / 版本名 / versionCode / 大小 / 绝对路径，点表头排序；支持右键全选 / 反选 / 移除条目 / 删除文件
 - **右：任务控制** —— 并发数、选项（强制重装、跳过版本检测、干跑、装完自启、监听模式）、开始安装 / 取消 / 回滚
 - **设备面板底部** ——「刷新设备」与「网络设备...」按钮（三个选项卡：手动添加 / USB 初始化、Android 11+ 配对 / mDNS、局域网扫描；下方是已保存无线设备列表）
@@ -69,6 +69,16 @@
 - 状态列显示「在线 / 未授权·点允许 / 离线」；未授权行橙色高亮，鼠标悬停有操作说明，每台设备首次发现时在日志中提示一次。
 - 开启监听或定时后，轮询发现的新设备 / 未授权设备会自动更新到设备列表，授权后自动进入正常更新流程，无需手动刷新或重插。
 - 右键菜单可全选、反选、删除所选（隐藏）。「删除」仅在本机隐藏该序列号（记入 `IgnoredDeviceSerials`），不会卸载 App 或断开设备；隐藏的设备可在设备列表右键菜单点「恢复已隐藏设备」恢复。
+
+### 设备别名 / 分组 / 标签
+
+设备列表右键「编辑别名 / 分组 / 标签...」打开对话框，标注保存在 exe 同目录的 `device-labels.json`。
+
+- **别名自动取型号**：`adb shell getprop ro.product.model` 读到的机型（如 `SM-T500`）会作为默认显示名，无需手工录入；同一处还读 `ro.build.version.release` 填 Android 版本列。刷新设备与监听模式发现新设备时后台限流补读，读完增量刷新行、不改变已有勾选。想改成「前台-1」这类自定义名字，可点「用型号填充」后在别名框里改。
+- **分组 / 标签**：分组可下拉选已有或填新分组，标签用逗号 / 空格 / 顿号分隔。勾选多台时批量**覆盖**分组与标签，各自别名保留；「清除选中设备标注」可一次清空。
+- **按分组勾选**：右键「按分组勾选」子菜单只勾选该组在线设备，便于按分组批量安装或灰度。
+- **端口轮换跟随**：标注另存硬件序列号（`ro.serialno`），Android 11+ 无线调试随机端口变化或 USB↔无线切换后仍能认出同一台设备并自动迁移记录。
+- 悬停设备行可看到别名、型号、分组、标签、硬件序列号与 adb 序列号；标注变化只重绘相关列，不重建列表、不动勾选。
 
 ### 网络 ADB（无线调试）
 
@@ -152,6 +162,7 @@
 | `apk-repository.json` | APK 仓库条目与元数据缓存（路径、来源 Directory/Manual、大小、修改时间、包名、版本） |
 | `install-history.csv` | 安装历史，与归档脚本格式兼容；自动更新的「跳过」不写入，历史页只显示最近 2000 条 |
 | `network-adb.json` | 已保存的网络设备（host / port / 自动重连开关 / 硬件序列号 / 型号 / 最后在线）；损坏时自动备份为 `.corrupt` 并按空列表启动 |
+| `device-labels.json` | 设备别名 / 分组 / 标签（含硬件序列号与型号缓存）；损坏时同样备份 `.corrupt` 并按空列表启动 |
 
 `appsettings.json` 主要字段：
 
@@ -164,6 +175,7 @@
 | `AutoRefreshRepository` | `true` | APK 目录变动时自动同步仓库 |
 | `RepositoryFile` | `apk-repository.json` | 仓库文件路径（相对 exe 或绝对路径） |
 | `HistoryFile` | `install-history.csv` | 历史 CSV 路径 |
+| `DeviceLabelFile` | `device-labels.json` | 设备别名 / 分组 / 标签文件（相对 exe 或绝对路径） |
 | `Jobs` | `1` | 并发安装数 |
 | `WatchIntervalSeconds` | `3` | 监听轮询间隔（秒） |
 | `ForceReinstall` / `SkipVersionCheck` / `DryRun` / `LaunchAfterInstall` | `false` | 主界面默认选项 |
@@ -248,15 +260,15 @@ dotnet publish src/ApkInstaller/ApkInstaller.csproj -c Release -o publish
 
 | 工作流 | 触发 | 结果 |
 |---|---|---|
-| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | push 到 `master` / PR / 手动 | 编译 → 161 项单测 → `dotnet publish`，上传 CI 预发布 exe 与测试结果 |
+| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | push 到 `master` / PR / 手动 | 编译 → 176 项单测 → `dotnet publish`，上传 CI 预发布 exe 与测试结果 |
 | [`.github/workflows/release.yml`](.github/workflows/release.yml) | push `v*` 标签，或 Actions 手动填版本号 | 编译测试 → 单文件 exe → `SHA256SUMS.txt` + 配置模板 → `gh release create --generate-notes` 创建 Release |
 
 ```bash
 git push origin master
-git tag v1.4.2 && git push origin v1.4.2   # 触发线上发版
+git tag v1.5.0 && git push origin v1.5.0   # 触发线上发版
 ```
 
-也可以在 Actions → Release → Run workflow 里填 `1.4.2`，工作流自动建 `v1.4.2` 标签并发版。版本号经 `-p:Version` 写进 exe 的 ProductVersion；`contents: write` 用仓库自带的 `GITHUB_TOKEN`，无需额外密钥。详见 [.github/workflows/README.md](.github/workflows/README.md)。
+也可以在 Actions → Release → Run workflow 里填 `1.5.0`，工作流自动建 `v1.5.0` 标签并发版。版本号经 `-p:Version` 写进 exe 的 ProductVersion；`contents: write` 用仓库自带的 `GITHUB_TOKEN`，无需额外密钥。详见 [.github/workflows/README.md](.github/workflows/README.md)。
 
 ## 路线图
 
@@ -270,7 +282,8 @@ git tag v1.4.2 && git push origin v1.4.2   # 触发线上发版
 | 1.4 网络 ADB N2 / N3 | Android 11+ 配对 + mDNS 随机端口跟随、局域网 /24 扫描批量发现、GitHub Actions 线上发版 | ✅ 已实现 |
 | 1.4.1 可靠性修复 | 自动更新的跳过不写历史、CSV 换行转义、历史页尾部读取（最近 2000 条） | ✅ 已实现 |
 | 1.4.2 UI 修复 | 高缩放下「扫描子目录」文字裁切 | ✅ 已实现 |
-| M2 运维增强 | 批量卸载 / 清数据 / 强停、批量 Shell、设备信息、分组标签、签名校验 | 后续 |
+| 1.5.0 设备标注 | 别名（自动取 adb 型号）/ 分组 / 标签、按分组勾选、硬件序列号跟随 | ✅ 已实现 |
+| M2 运维增强（剩余） | 批量卸载 / 清数据 / 强停、批量 Shell、设备信息面板、签名校验 | 后续 |
 | M3 诊断可视化 | logcat、截图 / 投屏、审计日志（失败诊断已以轻量方式落地） | 后续 |
 | M4 规模化与集成 | 托盘常驻、多配置档案、REST API、远程中继 | 可选 |
 

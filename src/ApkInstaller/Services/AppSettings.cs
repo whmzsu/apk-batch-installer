@@ -38,6 +38,9 @@ public sealed class AppSettings
     public string RepositoryFile { get; set; } = "apk-repository.json";
 
     public string HistoryFile { get; set; } = "install-history.csv";
+
+    /// <summary>设备别名 / 分组 / 标签文件。</summary>
+    public string DeviceLabelFile { get; set; } = "device-labels.json";
     public int Jobs { get; set; } = 1;
 
     /// <summary>监听模式轮询 adb devices 的间隔（秒）。</summary>
@@ -131,6 +134,9 @@ public sealed class AppSettings
 
     [JsonIgnore]
     public string ResolvedHistoryFile => ResolvePath(HistoryFile);
+
+    [JsonIgnore]
+    public string ResolvedDeviceLabelFile => ResolvePath(DeviceLabelFile);
 
     /// <summary>规范化配置：清理/去重目录、迁移旧版 ApkDirectory、没有任何目录时补默认 "apks"。</summary>
     public void Normalize()

@@ -28,6 +28,7 @@ coverage/
 apks/*.apk
 apk-repository.json
 install-history.csv
+device-labels.json
 *.log
 
 # Publish output
