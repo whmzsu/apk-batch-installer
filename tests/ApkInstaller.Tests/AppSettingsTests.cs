@@ -19,7 +19,7 @@ public class AppSettingsTests : IDisposable
         {
             AdbPath = @"C:\tools\adb.exe",
             AaptPath = @"C:\tools\aapt.exe",
-            ApkDirectory = @"D:\devices\apks-current",
+            ApkDirectories = new List<string> { @"D:\devices\apks-current", @"D:\devices\apks-archive" },
             ScanSubdirectories = true,
             ExtraApkPaths = new List<string> { @"D:\extra\a.apk" },
             RepositoryFile = "my-apk-repository.json",
@@ -38,16 +38,39 @@ public class AppSettingsTests : IDisposable
         clone.Jobs = 8;
         clone.ForceReinstall = false;
         clone.ExtraApkPaths.Add(@"D:\extra\b.apk");
+        clone.ApkDirectories.Add(@"D:\devices\apks-extra");
 
         Assert.Equal(4, original.Jobs);
         Assert.True(original.ForceReinstall);
         Assert.Equal(8, clone.Jobs);
         Assert.False(clone.ForceReinstall);
-        // 设置页通过 Clone 编辑：APK 目录与额外路径必须保留且互不影响
-        Assert.Equal(@"D:\devices\apks-current", clone.ApkDirectory);
+        // 设置页通过 Clone 编辑：APK 目录列表与额外路径必须保留且互不影响
+        Assert.Equal(new[] { @"D:\devices\apks-current", @"D:\devices\apks-archive" }, original.ApkDirectories);
+        Assert.Equal(3, clone.ApkDirectories.Count);
+        Assert.Equal(@"D:\devices\apks-current", clone.ApkDirectories[0]);
         Assert.Equal("my-apk-repository.json", clone.RepositoryFile);
         Assert.True(clone.ScanSubdirectories);
         Assert.Single(original.ExtraApkPaths);
         Assert.Equal(2, clone.ExtraApkPaths.Count);
+    }
+
+    [Fact]
+    public void Normalize_MigratesLegacySingleDirectory_AndDeduplicates()
+    {
+        var legacy = new AppSettings { ApkDirectory = @"D:\old\apks" };
+        legacy.Normalize();
+        Assert.Equal(new[] { @"D:\old\apks" }, legacy.ApkDirectories);
+        Assert.Null(legacy.ApkDirectory);
+
+        var multi = new AppSettings
+        {
+            ApkDirectories = new List<string> { " apks ", "", @"D:\b", "APKS", @"D:\b" },
+        };
+        multi.Normalize();
+        Assert.Equal(new[] { "apks", @"D:\b" }, multi.ApkDirectories);
+
+        var empty = new AppSettings();
+        empty.Normalize();
+        Assert.Equal(new[] { "apks" }, empty.ApkDirectories);
     }
 }

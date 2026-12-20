@@ -147,7 +147,7 @@ public sealed class SettingsForm : Form
     {
         AdbPath = _adbPath.Text.Trim(),
         AaptPath = _aaptPath.Text.Trim(),
-        ApkDirectory = Settings.ApkDirectory,
+        ApkDirectories = Settings.ApkDirectories,
         RepositoryFile = Settings.RepositoryFile,
         HistoryFile = _historyPath.Text.Trim(),
         Jobs = (int)_jobs.Value,

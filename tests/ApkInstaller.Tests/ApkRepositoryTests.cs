@@ -137,6 +137,37 @@ public class ApkRepositoryTests : IDisposable
     }
 
     [Fact]
+    public void SyncDirectories_CombinesMultipleDirectories_AndRemovesDroppedDirectoryEntries()
+    {
+        var dirA = Path.Combine(_root, "dirA");
+        var dirB = Path.Combine(_root, "dirB");
+        var a = Touch("dirA/a.apk");
+        var b = Touch("dirB/b.apk");
+        var manual = Touch("other/m.apk");
+        var parser = new FakeParser();
+
+        var repo = new ApkRepository(_repoFile);
+        Assert.NotNull(repo.TryAdd(manual, ApkSourceKind.Manual, parser));
+
+        var r1 = repo.SyncDirectories(new[] { dirA, dirB }, recursive: false, parser);
+        Assert.Equal(2, r1.Added);
+        Assert.Equal(0, r1.Removed);
+        Assert.Equal(3, repo.Count);
+        Assert.Contains(repo.Entries, e => e.Path == a && e.Source == ApkSourceKind.Directory);
+        Assert.Contains(repo.Entries, e => e.Path == b && e.Source == ApkSourceKind.Directory);
+        Assert.Contains(repo.Entries, e => e.Path == manual && e.Source == ApkSourceKind.Manual);
+
+        // 从目录列表移除 dirB 后同步：只清理 dirB 条目，dirA 与手动条目保留
+        var r2 = repo.SyncDirectories(new[] { dirA }, recursive: false, parser);
+        Assert.Equal(0, r2.Added);
+        Assert.Equal(1, r2.Removed);
+        Assert.Equal(2, repo.Count);
+        Assert.Contains(repo.Entries, e => e.Path == a);
+        Assert.DoesNotContain(repo.Entries, e => e.Path == b);
+        Assert.Contains(repo.Entries, e => e.Path == manual);
+    }
+
+    [Fact]
     public void Load_PrunesMissing_And_RefreshesChangedFile()
     {
         var apk = Touch("x/a.apk", "v1");

@@ -41,7 +41,7 @@ public sealed class MainForm : Form
     private bool _loadingSettings;
     private CancellationTokenSource? _cts;
     private IReadOnlyList<ApkInfo> _apks = Array.Empty<ApkInfo>();
-    private string _apkDir = null!;
+    private List<string> _apkDirs = new();
     private ListViewColumnSizer? _deviceSizer;
     private ListViewColumnSizer? _apkSizer;
     private int _apkSortColumn = -1;
@@ -89,9 +89,9 @@ public sealed class MainForm : Form
         _adb = new AdbClient(settings.ResolvedAdbPath);
         _parser = new ApkParser(settings.ResolvedAaptPath);
         _history = new HistoryService(settings.ResolvedHistoryFile);
-        _apkDir = settings.ResolvedApkDirectory;
+        _apkDirs = settings.ResolvedApkDirectories.ToList();
 
-        _dirBox.Text = _apkDir;
+        _dirBox.Text = string.Join(Environment.NewLine, _apkDirs);
         _jobs.Value = Math.Max(_jobs.Minimum, Math.Min(_jobs.Maximum, settings.Jobs));
         _chkRecursive.Checked = settings.ScanSubdirectories;
         _chkForce.Checked = settings.ForceReinstall;
@@ -107,8 +107,8 @@ public sealed class MainForm : Form
 
     private void OpenSettings()
     {
-        // 设置对话框会整体克隆并写回配置，先把当前目录同步进去，避免确定后被旧值覆盖
-        _settings.ApkDirectory = _apkDir;
+        // 设置对话框会整体克隆并写回配置，先把当前目录列表同步进去，避免确定后被旧值覆盖
+        _settings.ApkDirectories = _apkDirs.ToList();
         using var dlg = new SettingsForm(_settings);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
@@ -135,70 +135,78 @@ public sealed class MainForm : Form
 
     private void BuildUi()
     {
-        // 顶部路径栏：用 TableLayoutPanel 排列，避免绝对定位在缩放下文字与输入框重叠
+        // 顶部目录栏：多行文本框（一行一个目录，可手填）+ 右侧按钮列，用 TableLayoutPanel 排列避免缩放下重叠
         var top = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 46,
-            ColumnCount = 5,
+            Height = 100,
+            ColumnCount = 3,
             RowCount = 1,
             Padding = new Padding(10, 6, 10, 6),
         };
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110F));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 108F));
         top.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
-        // 同一行内所有控件统一 Dock=Fill + 相同左右 Margin，高度由 TableLayoutPanel 分配，
-        // 不再用绝对 Height/Top，避免 DPI 缩放下输入框与按钮高低不齐。
         top.Controls.Add(new Label
         {
-            Text = "APK 目录:",
+            Text = "APK 目录:\n(每行一个)",
             Dock = DockStyle.Fill,
-            TextAlign = ContentAlignment.MiddleLeft,
+            TextAlign = ContentAlignment.TopLeft,
             AutoSize = false,
-            Margin = new Padding(0, 0, 8, 0),
+            Margin = new Padding(0, 4, 8, 0),
         }, 0, 0);
 
+        _dirBox.Multiline = true;
+        _dirBox.AcceptsReturn = true;
+        _dirBox.WordWrap = false;
+        _dirBox.ScrollBars = ScrollBars.Vertical;
         _dirBox.Dock = DockStyle.Fill;
         _dirBox.Margin = new Padding(0, 0, 8, 0);
-        _dirBox.Leave += (_, _) => ApplyDirectoryFromBox();
-        _dirBox.KeyDown += (_, e) =>
-        {
-            if (e.KeyCode != Keys.Enter) return;
-            e.SuppressKeyPress = true;
-            ApplyDirectoryFromBox();
-        };
+        _dirBox.Leave += (_, _) => ApplyDirectoriesFromBox();
         top.Controls.Add(_dirBox, 1, 0);
 
-        var btnBrowse = new Button
+        var buttonCol = new TableLayoutPanel
         {
-            Text = "浏览...",
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            Margin = new Padding(0),
+        };
+        buttonCol.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        buttonCol.RowStyles.Add(new RowStyle(SizeType.Percent, 33.33F));
+        buttonCol.RowStyles.Add(new RowStyle(SizeType.Percent, 33.33F));
+        buttonCol.RowStyles.Add(new RowStyle(SizeType.Percent, 33.34F));
+
+        var btnAddDir = new Button
+        {
+            Text = "添加目录...",
             Dock = DockStyle.Fill,
             AutoSize = false,
-            Margin = new Padding(0, 0, 8, 0),
+            Margin = new Padding(0, 0, 0, 4),
         };
-        btnBrowse.Click += (_, _) => BrowseDirectory();
-        top.Controls.Add(btnBrowse, 2, 0);
+        btnAddDir.Click += (_, _) => AddDirectoryFromDialog();
+        buttonCol.Controls.Add(btnAddDir, 0, 0);
 
         var btnRescan = new Button
         {
             Text = "刷新仓库",
             Dock = DockStyle.Fill,
             AutoSize = false,
-            Margin = new Padding(0, 0, 8, 0),
+            Margin = new Padding(0, 0, 0, 4),
         };
         btnRescan.Click += (_, _) => RefreshRepository();
-        top.Controls.Add(btnRescan, 3, 0);
+        buttonCol.Controls.Add(btnRescan, 0, 1);
 
         _btnSettings.Text = "设置";
         _btnSettings.Dock = DockStyle.Fill;
         _btnSettings.AutoSize = false;
         _btnSettings.Margin = new Padding(0);
         _btnSettings.Click += (_, _) => OpenSettings();
-        top.Controls.Add(_btnSettings, 4, 0);
+        buttonCol.Controls.Add(_btnSettings, 0, 2);
+
+        top.Controls.Add(buttonCol, 2, 0);
 
         // 三栏布局：TableLayoutPanel 用固定列宽 + 百分比列，DPI 缩放下稳定。
         // 每个面板内部再用 TableLayoutPanel 分行（标题行 + 内容行 + 底部按钮行），
@@ -308,14 +316,14 @@ public sealed class MainForm : Form
             if (_loadingSettings) return;
             _settings.ScanSubdirectories = _chkRecursive.Checked;
             SaveSettingsQuietly();
-            ScanDirectory();
+            ScanDirectories();
         };
         actionRow.Controls.Add(_chkRecursive, 0, 0);
 
         _btnScan.Text = "扫描目录";
         _btnScan.Dock = DockStyle.Fill;
         _btnScan.Margin = new Padding(0);
-        _btnScan.Click += (_, _) => ScanDirectory();
+        _btnScan.Click += (_, _) => ScanDirectories();
         actionRow.Controls.Add(_btnScan, 1, 0);
 
         panel.Controls.Add(actionRow, 0, 2);
@@ -419,7 +427,6 @@ public sealed class MainForm : Form
     {
         if (_repo == null) return;
         var addedApks = new List<ApkInfo>();
-        var dirPrefix = GetDirectoryPrefix(_apkDir);
         foreach (var drop in drops)
         {
             IEnumerable<string> files;
@@ -434,8 +441,8 @@ public sealed class MainForm : Form
             foreach (var file in files)
             {
                 var full = Path.GetFullPath(file);
-                // 位于当前选定的 APK 目录内则归目录管理，否则记为手动添加；仓库内一视同仁
-                var source = dirPrefix != null && full.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase)
+                // 位于已配置 APK 目录内则归目录管理，否则记为手动添加；仓库内一视同仁
+                var source = IsUnderConfiguredDirectory(full)
                     ? ApkSourceKind.Directory
                     : ApkSourceKind.Manual;
                 var entry = _repo.TryAdd(full, source, _parser);
@@ -619,36 +626,69 @@ public sealed class MainForm : Form
         _tabs.TabPages.Add(page);
     }
 
-    private void BrowseDirectory()
+    /// <summary>「添加目录...」选择文件夹后追加一行，不覆盖已有目录。</summary>
+    private void AddDirectoryFromDialog()
     {
-        using var dlg = new FolderBrowserDialog { Description = "选择 APK 目录", SelectedPath = _apkDir };
-        if (dlg.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath)) return;
-        _apkDir = dlg.SelectedPath;
-        _dirBox.Text = _apkDir;
-        _settings.ApkDirectory = _apkDir;
-        SaveSettingsQuietly();
-        ScanDirectory();
-    }
-
-    /// <summary>把输入框里手填/切换的 APK 目录写回配置，并按扫描范围同步当前目录。</summary>
-    private void ApplyDirectoryFromBox()
-    {
-        var text = _dirBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(text)) { _dirBox.Text = _apkDir; return; }
-        var resolved = _settings.ResolvePath(text);
-        if (string.Equals(resolved, _apkDir, StringComparison.OrdinalIgnoreCase)) return;
-        if (!Directory.Exists(resolved))
+        using var dlg = new FolderBrowserDialog
         {
-            LogLine("APK 目录不存在: " + text, Color.Red);
-            SetStatus("APK 目录不存在");
-            _dirBox.Text = _apkDir;
+            Description = "添加 APK 目录",
+            SelectedPath = _apkDirs.FirstOrDefault(Directory.Exists) ?? "",
+        };
+        if (dlg.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath)) return;
+        var selected = Path.GetFullPath(dlg.SelectedPath);
+        if (_apkDirs.Any(p => string.Equals(p, selected, StringComparison.OrdinalIgnoreCase)))
+        {
+            LogLine("该目录已在列表中: " + selected, Color.DimGray);
             return;
         }
-        _apkDir = resolved;
-        _dirBox.Text = _apkDir;
-        _settings.ApkDirectory = _apkDir;
+        var lines = _apkDirs.ToList();
+        lines.Add(selected);
+        _dirBox.Text = string.Join(Environment.NewLine, lines);
+        ApplyDirectoriesFromBox();
+    }
+
+    /// <summary>解析多行目录输入：一行一个，去空行、去重，相对路径按 exe 目录解析。</summary>
+    private List<string> ParseDirectoryLines(string text)
+    {
+        var result = new List<string>();
+        foreach (var raw in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = raw.Trim();
+            if (trimmed.Length == 0) continue;
+            var resolved = _settings.ResolvePath(trimmed);
+            if (!result.Contains(resolved, StringComparer.OrdinalIgnoreCase)) result.Add(resolved);
+        }
+        return result;
+    }
+
+    /// <summary>把输入框里手填/切换的 APK 目录列表写回配置，并按全部目录同步仓库。</summary>
+    private void ApplyDirectoriesFromBox()
+    {
+        var parsed = ParseDirectoryLines(_dirBox.Text);
+        // 清空或只剩空行：还原已保存目录，避免误操作把目录全部清掉
+        if (parsed.Count == 0)
+        {
+            _dirBox.Text = string.Join(Environment.NewLine, _apkDirs);
+            return;
+        }
+        if (parsed.SequenceEqual(_apkDirs, StringComparer.OrdinalIgnoreCase))
+        {
+            _dirBox.Text = string.Join(Environment.NewLine, _apkDirs);
+            return;
+        }
+        var missing = parsed.Where(p => !Directory.Exists(p)).ToList();
+        if (missing.Count > 0)
+        {
+            LogLine("APK 目录不存在: " + string.Join("；", missing), Color.Red);
+            SetStatus("APK 目录不存在");
+            _dirBox.Text = string.Join(Environment.NewLine, _apkDirs);
+            return;
+        }
+        _apkDirs = parsed;
+        _dirBox.Text = string.Join(Environment.NewLine, _apkDirs);
+        _settings.ApkDirectories = _apkDirs.ToList();
         SaveSettingsQuietly();
-        ScanDirectory();
+        ScanDirectories();
     }
 
     private void SaveSettingsQuietly()
@@ -716,14 +756,14 @@ public sealed class MainForm : Form
             SaveSettingsQuietly();
         }
 
-        // 首次使用（还没有仓库文件）：从当前 APK 目录导入一次，之后完全以仓库文件为准
+        // 首次使用（还没有仓库文件）：从当前 APK 目录列表导入一次，之后完全以仓库文件为准
         if (!repoExisted)
         {
-            var first = _repo.SyncDirectory(_apkDir, _chkRecursive.Checked, _parser);
+            var first = _repo.SyncDirectories(_apkDirs, _chkRecursive.Checked, _parser);
             if (first.Changed)
             {
                 changed = true;
-                LogLine($"首次使用：已从 APK 目录导入 {first.Added} 个 APK（{_apkDir}）", Color.DodgerBlue);
+                LogLine($"首次使用：已从 {_apkDirs.Count} 个 APK 目录导入 {first.Added} 个 APK", Color.DodgerBlue);
             }
         }
 
@@ -737,23 +777,30 @@ public sealed class MainForm : Form
         if (pruned > 0) LogLine($"仓库清理了 {pruned} 个文件已不存在的条目", Color.DimGray);
     }
 
-    /// <summary>「扫描目录」：只按当前选定目录同步目录来源条目，手动添加的条目不受影响。</summary>
-    private void ScanDirectory()
+    /// <summary>「扫描目录」：按当前配置的全部目录同步目录来源条目，手动添加的条目不受影响。</summary>
+    private void ScanDirectories()
     {
         if (_repo == null) return;
-        if (!Directory.Exists(_apkDir))
+        if (_apkDirs.Count == 0)
         {
-            LogLine("APK 目录不存在: " + _apkDir, Color.Red);
+            LogLine("尚未配置 APK 目录", Color.Red);
+            SetStatus("尚未配置 APK 目录");
+            return;
+        }
+        var existing = _apkDirs.Where(Directory.Exists).ToList();
+        if (existing.Count == 0)
+        {
+            LogLine("APK 目录不存在: " + string.Join("；", _apkDirs), Color.Red);
             SetStatus("APK 目录不存在");
             return;
         }
         try
         {
-            var r = _repo.SyncDirectory(_apkDir, _chkRecursive.Checked, _parser);
+            var r = _repo.SyncDirectories(existing, _chkRecursive.Checked, _parser);
             if (r.Changed) SaveRepositoryQuietly();
             RefreshApkView();
-            SetStatus($"扫描目录完成：仓库共 {_repo.Count} 个 APK（新增 {r.Added} / 更新 {r.Updated} / 移除 {r.Removed}）");
-            LogLine($"扫描目录 {_apkDir}：新增 {r.Added}、更新 {r.Updated}、移除 {r.Removed}，仓库共 {_repo.Count} 个 APK", Color.DodgerBlue);
+            SetStatus($"扫描目录完成：{existing.Count} 个目录，仓库共 {_repo.Count} 个 APK（新增 {r.Added} / 更新 {r.Updated} / 移除 {r.Removed}）");
+            LogLine($"扫描目录（{string.Join("；", existing)}）：新增 {r.Added}、更新 {r.Updated}、移除 {r.Removed}，仓库共 {_repo.Count} 个 APK", Color.DodgerBlue);
         }
         catch (Exception ex)
         {
@@ -850,6 +897,17 @@ public sealed class MainForm : Form
     {
         try { _repo.Save(); }
         catch (Exception ex) { LogLine("保存 APK 仓库失败: " + ex.Message, Color.Red); }
+    }
+
+    private bool IsUnderConfiguredDirectory(string fullPath)
+    {
+        foreach (var dir in _apkDirs)
+        {
+            var prefix = GetDirectoryPrefix(dir);
+            if (prefix != null && fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     private static string? GetDirectoryPrefix(string directory)

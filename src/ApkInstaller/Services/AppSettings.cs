@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace ApkInstaller.Services;
 
@@ -13,7 +14,13 @@ public sealed class AppSettings
 
     public string AdbPath { get; set; } = "adb";
     public string AaptPath { get; set; } = "";
-    public string ApkDirectory { get; set; } = "apks";
+
+    /// <summary>APK 扫描目录列表（可多个，一行一个）。</summary>
+    public List<string> ApkDirectories { get; set; } = new();
+
+    /// <summary>旧版单目录配置，仅用于读取旧 appsettings.json 时迁移进 ApkDirectories，保存时不再写出。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ApkDirectory { get; set; }
 
     /// <summary>是否递归扫描 APK 目录的子目录。</summary>
     public bool ScanSubdirectories { get; set; }
@@ -41,17 +48,59 @@ public sealed class AppSettings
             : Path.Combine(AppContext.BaseDirectory, path);
     }
 
-    public string ResolvedApkDirectory => ResolvePath(ApkDirectory);
+    /// <summary>解析后的 APK 目录列表（去空、去重、相对路径基于 exe 所在目录）。</summary>
+    [JsonIgnore]
+    public IReadOnlyList<string> ResolvedApkDirectories
+    {
+        get
+        {
+            var list = new List<string>();
+            foreach (var raw in ApkDirectories)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                var resolved = ResolvePath(raw.Trim());
+                if (!list.Contains(resolved, StringComparer.OrdinalIgnoreCase)) list.Add(resolved);
+            }
+            return list;
+        }
+    }
+
+    [JsonIgnore]
     public string ResolvedRepositoryFile => ResolvePath(RepositoryFile);
+
+    [JsonIgnore]
     public string ResolvedHistoryFile => ResolvePath(HistoryFile);
+
+    /// <summary>规范化配置：清理/去重目录、迁移旧版 ApkDirectory、没有任何目录时补默认 "apks"。</summary>
+    public void Normalize()
+    {
+        var cleaned = new List<string>();
+        if (ApkDirectories != null)
+        {
+            foreach (var raw in ApkDirectories)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                var trimmed = raw.Trim();
+                if (!cleaned.Contains(trimmed, StringComparer.OrdinalIgnoreCase)) cleaned.Add(trimmed);
+            }
+        }
+        if (cleaned.Count == 0 && !string.IsNullOrWhiteSpace(ApkDirectory))
+            cleaned.Add(ApkDirectory.Trim());
+        if (cleaned.Count == 0) cleaned.Add("apks");
+        ApkDirectories = cleaned;
+        ApkDirectory = null;
+        ExtraApkPaths ??= new List<string>();
+    }
 
     /// <summary>
     /// 解析 adb 可执行文件。GUI 进程不继承 Git Bash 的 PATH，且 ~/bin/adb 是 shell 脚本
     /// 无法被 Process.Start 直接执行，故先探测常见真实 exe 位置，再回退到配置值。
     /// </summary>
+    [JsonIgnore]
     public string ResolvedAdbPath => ResolveTool("adb.exe", AdbPath);
 
     /// <summary>解析 aapt（APK 元数据解析用），同样自动探测 SDK 常见位置。</summary>
+    [JsonIgnore]
     public string ResolvedAaptPath => ResolveTool("aapt.exe", AaptPath);
 
     private static string ResolveTool(string exeName, string configured)
@@ -102,17 +151,21 @@ public sealed class AppSettings
             try
             {
                 var json = File.ReadAllText(path);
-                return JsonSerializer.Deserialize<AppSettings>(json, new JsonSerializerOptions
+                var settings = JsonSerializer.Deserialize<AppSettings>(json, new JsonSerializerOptions
                 {
                     PropertyNameCaseInsensitive = true,
                 }) ?? new AppSettings();
+                settings.Normalize();
+                return settings;
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"读取配置失败 {path}: {ex.Message}");
             }
         }
-        return new AppSettings();
+        var fallback = new AppSettings();
+        fallback.Normalize();
+        return fallback;
     }
 
     public void Save(string path)
@@ -128,6 +181,8 @@ public sealed class AppSettings
     public AppSettings Clone()
     {
         var json = JsonSerializer.Serialize(this);
-        return JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+        var clone = JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
+        clone.Normalize();
+        return clone;
     }
 }

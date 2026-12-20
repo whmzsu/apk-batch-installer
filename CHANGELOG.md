@@ -4,6 +4,7 @@
 
 ### 新增
 - 初始化 .NET 8 WinForms 工程骨架（solution / src / tests / docs / tools / archive）
+- APK 目录支持多个：配置改为 `ApkDirectories` 列表（旧版单 `ApkDirectory` 读取时自动迁移，保存时不再写出旧字段）；顶部目录栏改为多行文本框（一行一个目录，可直接手填/增删行）并新增「添加目录...」按钮追加文件夹；「扫描目录」按全部配置目录同步，`ApkRepository.SyncDirectories` 合并去重扫描，目录来源条目仅在某目录被移出列表（或文件被删）时清理，手动条目保留
 - APK 仓库独立文件持久化（`Models/ApkRepositoryEntry` + `Services/ApkRepository`）：条目统一存入 exe 同目录 `apk-repository.json`（路径、来源 Directory/Manual、大小/修改时间与包名/版本缓存），文件未变化时命中缓存不再调用 aapt；首次启动自动从当前 APK 目录导入一次，旧版 `appsettings.json` 的 `ExtraApkPaths` 自动迁移；启动/保存设置只加载仓库文件，不再全量扫描
 - 「扫描目录」只同步当前选定目录的目录来源条目（新增/更新/移除），手动添加条目不受影响；顶部「重新扫描」改为「刷新仓库」：仅校验失效文件并刷新变化元数据，不重新枚举目录、不恢复已移除条目
 - 拖拽添加/移除仓库条目改为增量更新列表并写仓库文件，不再触发全量扫描；右键菜单统一为「从仓库移除条目（保留文件）」和「删除条目并删除文件（永久，二次确认）」，目录来源与手动添加条目一视同仁；ListView 右键先选中光标下条目

@@ -115,26 +115,42 @@ public sealed class ApkRepository
         return added;
     }
 
+    /// <summary>扫描单个选定目录并同步仓库（多目录用 <see cref="SyncDirectories"/>）。</summary>
+    public DirectorySyncResult SyncDirectory(string directory, bool recursive, IApkParser parser) =>
+        SyncDirectories(string.IsNullOrWhiteSpace(directory) ? Array.Empty<string>() : new[] { directory }, recursive, parser);
+
     /// <summary>
-    /// 扫描当前选定目录并同步仓库：新增目录里的 APK、刷新变化过的文件；
-    /// 只移除 Directory 来源且已不在本次扫描范围内的条目，Manual 条目不受影响。
-    /// 若路径已作为 Manual 存在但位于本次扫描范围内，也转为 Directory 由目录统一管理。
+    /// 扫描全部选定目录并同步仓库：新增目录里的 APK、刷新变化过的文件；
+    /// 只移除 Directory 来源且已不在本次扫描范围内的条目（含已从目录列表移除的旧目录），
+    /// Manual 条目不受影响。位于扫描范围内的 Manual 条目转为 Directory 由目录统一管理。
     /// </summary>
-    public DirectorySyncResult SyncDirectory(string directory, bool recursive, IApkParser parser)
+    public DirectorySyncResult SyncDirectories(IEnumerable<string> directories, bool recursive, IApkParser parser)
     {
-        if (string.IsNullOrWhiteSpace(directory)) return new DirectorySyncResult(0, 0, 0);
-        string dirFull;
-        try { dirFull = System.IO.Path.GetFullPath(directory); }
-        catch { return new DirectorySyncResult(0, 0, 0); }
-        if (!Directory.Exists(dirFull)) return new DirectorySyncResult(0, 0, 0);
+        var existingDirs = new List<string>();
+        foreach (var directory in directories ?? Enumerable.Empty<string>())
+        {
+            if (string.IsNullOrWhiteSpace(directory)) continue;
+            string full;
+            try { full = System.IO.Path.GetFullPath(directory); }
+            catch { continue; }
+            if (Directory.Exists(full) && !existingDirs.Contains(full, StringComparer.OrdinalIgnoreCase))
+                existingDirs.Add(full);
+        }
+        if (existingDirs.Count == 0) return new DirectorySyncResult(0, 0, 0);
 
         var option = recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
-        var files = Directory.EnumerateFiles(dirFull, "*", option)
-            .Where(IsApk)
-            .Select(NormalizePath)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        var files = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in existingDirs)
+        {
+            foreach (var file in Directory.EnumerateFiles(dir, "*", option))
+            {
+                if (!IsApk(file)) continue;
+                var full = NormalizePath(file);
+                if (seen.Add(full)) files.Add(full);
+            }
+        }
+        files.Sort(StringComparer.OrdinalIgnoreCase);
         var fileSet = new HashSet<string>(files, StringComparer.OrdinalIgnoreCase);
 
         var added = 0;
