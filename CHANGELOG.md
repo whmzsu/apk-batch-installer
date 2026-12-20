@@ -17,6 +17,9 @@
 - 移除硬编码字号（微软雅黑 9F / Consolas 9F），改为继承系统字体，避免高缩放下文字偏小
 - 新增 `app.manifest` 声明 DPI 感知与 supportedOS（DPI 部分由代码 API 接管，避免 WFAC010 警告）
 - 150% 缩放（DPI=144）实测验证：进程感知模式为 `PER_MONITOR_AWARE_V2`
+- 布局错乱：弃用嵌套 `SplitContainer`（`SplitterDistance` 在窗体未定尺寸时设置失效），改 `TableLayoutPanel` 三列（260/300/百分比），实测三栏无重叠无溢出
+- adb/aapt 找不到：GUI 进程不继承 Git Bash PATH 且 `~/bin/adb` 是 shell 脚本无法直接执行；`AppSettings` 增加真实 exe 自动探测（common_tools/SDK 常见位置），状态栏显示实际 adb
+- 启动卡死：构造函数同步调用 adb 触发 sync-over-async + SynchronizationContext 死锁（窗口无法创建）；`ProcessRunner`/`AdbClient` 全链路加 `ConfigureAwait(false)`，实测窗口正常显示
 
 ### 设计
 - 补 `IApkSource` 抽象（安装源扩展点），架构文档新增「扩展性边界」一节

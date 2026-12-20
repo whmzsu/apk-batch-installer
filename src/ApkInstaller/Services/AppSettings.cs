@@ -31,6 +31,50 @@ public sealed class AppSettings
     public string ResolvedApkDirectory => ResolvePath(ApkDirectory);
     public string ResolvedHistoryFile => ResolvePath(HistoryFile);
 
+    /// <summary>
+    /// 解析 adb 可执行文件。GUI 进程不继承 Git Bash 的 PATH，且 ~/bin/adb 是 shell 脚本
+    /// 无法被 Process.Start 直接执行，故先探测常见真实 exe 位置，再回退到配置值。
+    /// </summary>
+    public string ResolvedAdbPath => ResolveTool("adb.exe", AdbPath);
+
+    /// <summary>解析 aapt（APK 元数据解析用），同样自动探测 SDK 常见位置。</summary>
+    public string ResolvedAaptPath => ResolveTool("aapt.exe", AaptPath);
+
+    private static string ResolveTool(string exeName, string configured)
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var candidates = new List<string>();
+
+        // 配置里若给了绝对路径且存在，优先用
+        if (!string.IsNullOrWhiteSpace(configured) && Path.IsPathRooted(configured) && File.Exists(configured))
+            candidates.Add(configured);
+
+        // 常见安装位置（覆盖本机环境）
+        candidates.AddRange(new[]
+        {
+            $@"D:\workbuddy\common_tools\platform-tools\{exeName}",
+            Path.Combine(local, "Android", "Sdk", "platform-tools", exeName),
+            Path.Combine(user, "AppData", "Local", "Android", "Sdk", "platform-tools", exeName),
+        });
+        if (exeName.Equals("aapt.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            // aapt 在 build-tools/<版本>/ 下，挑版本号最大的
+            var btRoot = Path.Combine(local, "Android", "Sdk", "build-tools");
+            if (Directory.Exists(btRoot))
+            {
+                foreach (var d in Directory.GetDirectories(btRoot).OrderByDescending(x => x))
+                    candidates.Add(Path.Combine(d, "aapt.exe"));
+            }
+        }
+
+        var found = candidates.FirstOrDefault(File.Exists);
+        if (found != null) return found;
+
+        // 都没找到：回退到配置值（裸名 "adb" 交给系统 PATH，报错时也直观）
+        return string.IsNullOrWhiteSpace(configured) ? exeName : configured;
+    }
+
     public static AppSettings Load()
     {
         var candidates = new[]

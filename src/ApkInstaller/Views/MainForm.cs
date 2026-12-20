@@ -42,8 +42,8 @@ public sealed class MainForm : Form
     {
         _settings = AppSettings.Load();
         _apkDir = _settings.ResolvedApkDirectory;
-        _adb = new AdbClient(_settings.AdbPath);
-        _parser = new ApkParser(_settings.AaptPath);
+        _adb = new AdbClient(_settings.ResolvedAdbPath);
+        _parser = new ApkParser(_settings.ResolvedAaptPath);
         _history = new HistoryService(_settings.ResolvedHistoryFile);
 
         Text = $"APK 批量安装器  v{typeof(MainForm).Assembly.GetName().Version}";
@@ -75,12 +75,8 @@ public sealed class MainForm : Form
         btnRescan.Click += (_, _) => ScanApks();
         top.Controls.Add(btnRescan);
 
-        // 主体三栏（Fill 控件先加入 Controls，WinForms 按逆序停靠）
-        var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(10, 6, 10, 6) };
-        Controls.Add(body);
-        Controls.Add(top);
-
-        var devicePanel = MakePanel("设备（勾选要安装的目标）", 300);
+        // 设备面板
+        var devicePanel = MakePanel("设备（勾选要安装的目标）");
         SetupDeviceList();
         devicePanel.Controls.Add(_deviceList);
         _btnRefresh.Text = "刷新设备";
@@ -89,7 +85,8 @@ public sealed class MainForm : Form
         _btnRefresh.Click += (_, _) => RefreshDevices();
         devicePanel.Controls.Add(_btnRefresh);
 
-        var apkPanel = MakePanel("APK 仓库", 320);
+        // APK 仓库面板
+        var apkPanel = MakePanel("APK 仓库");
         SetupApkList();
         apkPanel.Controls.Add(_apkList);
         _btnScan.Text = "扫描目录";
@@ -98,17 +95,33 @@ public sealed class MainForm : Form
         _btnScan.Click += (_, _) => ScanApks();
         apkPanel.Controls.Add(_btnScan);
 
-        var taskPanel = MakePanel("任务控制", 0);
-        taskPanel.Dock = DockStyle.Fill;
+        // 任务控制面板
+        var taskPanel = MakePanel("任务控制");
         SetupTaskPanel(taskPanel);
 
-        var splitOuter = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, SplitterDistance = 300 };
-        splitOuter.Panel1.Controls.Add(devicePanel);
-        var inner = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, SplitterDistance = 320 };
-        inner.Panel1.Controls.Add(apkPanel);
-        inner.Panel2.Controls.Add(taskPanel);
-        splitOuter.Panel2.Controls.Add(inner);
-        body.Controls.Add(splitOuter);
+        // 三栏布局：TableLayoutPanel 用固定列宽 + 百分比列，DPI 缩放下稳定，
+        // 避免 SplitContainer 的 SplitterDistance 在窗体未定尺寸时设置失效的问题。
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 3,
+            RowCount = 1,
+            Padding = new Padding(10, 6, 10, 6),
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 260F));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 300F));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        devicePanel.Dock = DockStyle.Fill;
+        apkPanel.Dock = DockStyle.Fill;
+        taskPanel.Dock = DockStyle.Fill;
+        grid.Controls.Add(devicePanel, 0, 0);
+        grid.Controls.Add(apkPanel, 1, 0);
+        grid.Controls.Add(taskPanel, 2, 0);
+
+        // Dock 顺序：Fill 先加入，Top/Bottom 后加入（WinForms 按逆序停靠）
+        Controls.Add(grid);
+        Controls.Add(top);
 
         // 底部 Tab
         _tabs.Dock = DockStyle.Bottom;
@@ -122,14 +135,18 @@ public sealed class MainForm : Form
         var status = new StatusStrip();
         status.Items.Add(_statusLabel);
         status.Items.Add(new ToolStripStatusLabel { Text = "  " });
-        status.Items.Add(new ToolStripStatusLabel { Name = "hint", Text = "提示：先扫描 APK，再勾选设备，点开始安装" });
+        status.Items.Add(new ToolStripStatusLabel
+        {
+            Name = "hint",
+            Text = $"adb: {Path.GetFileName(_settings.ResolvedAdbPath)}   提示：先扫描 APK，再勾选设备，点开始安装",
+            ForeColor = Color.DimGray,
+        });
         Controls.Add(status);
     }
 
-    private static Panel MakePanel(string title, int width)
+    private static Panel MakePanel(string title)
     {
-        var panel = new Panel { Dock = width > 0 ? DockStyle.Left : DockStyle.Fill, Padding = new Padding(0, 22, 0, 0) };
-        if (width > 0) panel.Width = width;
+        var panel = new Panel { Padding = new Padding(0, 22, 0, 0) };
         var header = new Label { Text = title, Dock = DockStyle.Top, Height = 22, Font = new Font(Control.DefaultFont, FontStyle.Bold) };
         panel.Controls.Add(header);
         return panel;
