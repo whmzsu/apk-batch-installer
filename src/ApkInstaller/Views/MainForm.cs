@@ -1509,9 +1509,17 @@ public sealed class MainForm : Form
         _trayMenu.Items.Add(new ToolStripMenuItem("退出", null, (_, _) => ExitApplication()));
 
         _trayMenu.Opening += (_, _) => UpdateTrayMenu();
+        // 托盘图标与 exe 保持一致：直接取 executable 内嵌图标，单文件发布同样有效；
+        // 取不到时回退系统默认图标，不影响托盘功能。
+        Icon trayIcon;
+        try
+        {
+            trayIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
+        }
+        catch { trayIcon = SystemIcons.Application; }
         _trayIcon = new NotifyIcon
         {
-            Icon = SystemIcons.Application,
+            Icon = trayIcon,
             Text = "APK 批量安装器",
             ContextMenuStrip = _trayMenu,
             Visible = true,
@@ -2625,11 +2633,19 @@ public sealed class MainForm : Form
             var ignored = new HashSet<string>(_settings.IgnoredDeviceSerials, StringComparer.Ordinal);
             var visible = devices.Where(d => !ignored.Contains(d.Serial)).ToList();
             var hiddenCount = devices.Count - visible.Count;
+            // 刷新前记住用户已勾选的设备：清空重建时按 serial 还原，
+            // 避免手动取消勾选的设备一刷新就被重新全勾上（新插入设备仍由监听逻辑自动勾）。
+            var hadItems = _deviceList.Items.Count > 0;
+            var checkedSerials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ListViewItem item in _deviceList.CheckedItems)
+                if (item.Tag is DeviceInfo cd) checkedSerials.Add(cd.Serial);
+            var keepChecked = DeviceSelection.RetainChecked(visible, checkedSerials, hadItems);
             _deviceList.BeginUpdate();
             try
             {
                 _deviceList.Items.Clear();
-                foreach (var d in visible) _deviceList.Items.Add(CreateDeviceItem(d, autoCheck: true));
+                foreach (var d in visible)
+                    _deviceList.Items.Add(CreateDeviceItem(d, autoCheck: keepChecked.Contains(d.Serial)));
             }
             finally
             {
