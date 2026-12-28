@@ -62,6 +62,9 @@ public sealed class MainForm : Form
     private readonly CheckBox _chkWatching = new();
     private readonly TextBox _dirBox = new();
     private readonly TabControl _tabs = new();
+    private readonly SplitContainer _outerSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Vertical };
+    private readonly SplitContainer _innerSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Vertical };
+    private bool _applyingColumnSplits;
     private readonly Splitter _bottomSplitter = new() { Dock = DockStyle.Bottom, Height = 6 };
     private readonly ToolTip _tips = new() { AutoPopDelay = 8000, InitialDelay = 400, ReshowDelay = 200 };
     private readonly TextBox _historyFilter = new();
@@ -1058,8 +1061,47 @@ public sealed class MainForm : Form
         LogLine("设置已保存并应用", Color.Green);
     }
 
+    private int Scale(int px96) => (int)Math.Round(px96 * DeviceDpi / 96.0);
+
+    private static int ClampPercent(int value, int min, int max) => Math.Max(min, Math.Min(max, value));
+
+    /// <summary>
+    /// 按容器当前宽度设置 SplitContainer 两侧最小尺寸并应用持久化的百分比。
+    /// 最小尺寸必须在控件完成布局后设置：构造阶段 Width 尚为默认值，直接设过大会抛 InvalidOperationException。
+    /// </summary>
+    private static void ApplySplitLayout(SplitContainer split, int min1, int min2, int percent)
+    {
+        var avail = split.Width - split.SplitterWidth;
+        if (avail <= 40) return;
+        // 两侧最小尺寸之和不得超过可用宽度，否则 WinForms 会抛异常
+        var m1 = Math.Min(min1, avail - 40);
+        var m2 = Math.Min(min2, avail - m1);
+        split.Panel1MinSize = m1;
+        split.Panel2MinSize = m2;
+        var dist = (int)Math.Round(avail * percent / 100.0);
+        dist = Math.Max(m1, Math.Min(avail - m2, dist));
+        if (Math.Abs(split.SplitterDistance - dist) > 1)
+            split.SplitterDistance = dist;
+    }
+
+    /// <summary>按持久化的百分比设置两层分隔条位置；窗口缩放/设置变更时同步调用。</summary>
+    private void ApplyColumnSplits()
+    {
+        if (_applyingColumnSplits || !_outerSplit.IsHandleCreated || _outerSplit.Width <= 0) return;
+        _applyingColumnSplits = true;
+        try
+        {
+            ApplySplitLayout(_outerSplit, Scale(160), Scale(440), _settings.DeviceColumnPercent);
+            ApplySplitLayout(_innerSplit, Scale(220), Scale(210), _settings.ApkColumnPercent);
+        }
+        catch (InvalidOperationException) { /* 句柄正在重建 */ }
+        catch (ArgumentOutOfRangeException) { /* 窗口尺寸变化过程中的瞬态值 */ }
+        finally { _applyingColumnSplits = false; }
+    }
+
     private void ApplyColumnWidths()
     {
+        ApplyColumnSplits();
         _deviceSizer?.Apply();
         _apkSizer?.Apply();
     }
@@ -1151,27 +1193,49 @@ public sealed class MainForm : Form
 
         top.Controls.Add(buttonCol, 2, 0);
 
-        // 三栏布局：TableLayoutPanel 用固定列宽 + 百分比列，DPI 缩放下稳定。
-        // 每个面板内部再用 TableLayoutPanel 分行（标题行 + 内容行 + 底部按钮行），
-        // 不再用 Padding + Dock=Top 的组合（那会让标题与内容重叠）。
-        var grid = new TableLayoutPanel
+        // 三栏布局：两层垂直 SplitContainer，分隔条可左右拖动，比例持久化到 appsettings.json。
+        // 外层：设备 | (APK | 任务控制)；内层：APK | 任务控制。
+        // 各面板内部仍用 TableLayoutPanel 分行（标题行 + 内容行 + 底部按钮行），杜绝标题与内容重叠。
+        var mainArea = new Panel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 3,
-            RowCount = 1,
             Padding = new Padding(10, 6, 10, 6),
         };
-        // 三列用百分比：窗口缩放时各栏同比伸缩，列的自动缩放才看得到效果
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28F));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32F));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40F));
-        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-        grid.Controls.Add(BuildDevicePanel(), 0, 0);
-        grid.Controls.Add(BuildApkPanel(), 1, 0);
-        grid.Controls.Add(BuildTaskPanel(), 2, 0);
+        _outerSplit.SplitterWidth = 6;
+        _outerSplit.Panel1.Controls.Add(BuildDevicePanel());
+        _outerSplit.SplitterMoved += (_, _) =>
+        {
+            if (_applyingColumnSplits || _outerSplit.Width <= _outerSplit.SplitterWidth) return;
+            var available = _outerSplit.Width - _outerSplit.SplitterWidth;
+            _settings.DeviceColumnPercent = ClampPercent(
+                (int)Math.Round(_outerSplit.SplitterDistance * 100.0 / available), 15, 60);
+            SaveSettingsQuietly();
+            // 外层变宽/变窄会改变内层容器宽度，需按新宽度重算内层最小尺寸与位置
+            _applyingColumnSplits = true;
+            try { ApplySplitLayout(_innerSplit, Scale(220), Scale(210), _settings.ApkColumnPercent); }
+            finally { _applyingColumnSplits = false; }
+            _deviceSizer?.Apply();
+            _apkSizer?.Apply();
+        };
+
+        _innerSplit.SplitterWidth = 6;
+        _innerSplit.Panel1.Controls.Add(BuildApkPanel());
+        _innerSplit.Panel2.Controls.Add(BuildTaskPanel());
+        _innerSplit.SplitterMoved += (_, _) =>
+        {
+            if (_applyingColumnSplits || _innerSplit.Width <= _innerSplit.SplitterWidth) return;
+            var available = _innerSplit.Width - _innerSplit.SplitterWidth;
+            _settings.ApkColumnPercent = ClampPercent(
+                (int)Math.Round(_innerSplit.SplitterDistance * 100.0 / available), 20, 80);
+            SaveSettingsQuietly();
+            _deviceSizer?.Apply();
+            _apkSizer?.Apply();
+        };
+        _outerSplit.Panel2.Controls.Add(_innerSplit);
+        mainArea.Controls.Add(_outerSplit);
 
         // Dock 顺序：Fill 先加入，Top/Bottom 后加入（WinForms 按逆序停靠）
-        Controls.Add(grid);
+        Controls.Add(mainArea);
         Controls.Add(top);
 
         // 底部 Tab + 可拖拽分隔条（P2）：Splitter 必须先于 _tabs 加入，才能拖动 _tabs 的高度

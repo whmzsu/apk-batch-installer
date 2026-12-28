@@ -113,23 +113,35 @@ public class AppSettingsTests : IDisposable
         Assert.True(s.CloseToTray);
         Assert.True(s.TrayBalloonEnabled);
         Assert.False(s.RunAtStartup);
+        Assert.Equal(28, s.DeviceColumnPercent);
+        Assert.Equal(44, s.ApkColumnPercent);
         Assert.Equal(210, s.BottomPaneHeight);
         Assert.False(s.BottomPaneCollapsed);
 
         s.RunAtStartup = true;
+        s.DeviceColumnPercent = 35;
+        s.ApkColumnPercent = 50;
         s.BottomPaneHeight = 420;
         s.BottomPaneCollapsed = true;
         s.Save(_tempFile);
         var loaded = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_tempFile))!;
         Assert.True(loaded.RunAtStartup);
+        Assert.Equal(35, loaded.DeviceColumnPercent);
+        Assert.Equal(50, loaded.ApkColumnPercent);
         Assert.Equal(420, loaded.BottomPaneHeight);
         Assert.True(loaded.BottomPaneCollapsed);
 
-        var bad = new AppSettings { BottomPaneHeight = 0 };
+        var bad = new AppSettings { DeviceColumnPercent = 0, ApkColumnPercent = 0, BottomPaneHeight = 0 };
         bad.Normalize();
+        Assert.Equal(28, bad.DeviceColumnPercent);
+        Assert.Equal(44, bad.ApkColumnPercent);
         Assert.Equal(210, bad.BottomPaneHeight);
+        bad.DeviceColumnPercent = 99;
+        bad.ApkColumnPercent = 99;
         bad.BottomPaneHeight = 9999;
         bad.Normalize();
+        Assert.Equal(60, bad.DeviceColumnPercent);
+        Assert.Equal(80, bad.ApkColumnPercent);
         Assert.Equal(600, bad.BottomPaneHeight);
     }
 

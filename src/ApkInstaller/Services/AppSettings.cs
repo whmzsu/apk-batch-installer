@@ -120,6 +120,12 @@ public sealed class AppSettings
     /// <summary>随 Windows 登录自启（HKCU Run，带 --tray 参数静默启动）。</summary>
     public bool RunAtStartup { get; set; }
 
+    /// <summary>主区左侧「设备」栏宽度占比（%），拖拽分隔条后持久化。</summary>
+    public int DeviceColumnPercent { get; set; } = 28;
+
+    /// <summary>主区中间「APK」栏占剩余宽度（设备栏之外）的比例（%），拖拽分隔条后持久化。</summary>
+    public int ApkColumnPercent { get; set; } = 44;
+
     /// <summary>底部「日志/统计/历史/版本看板」面板高度，拖拽分隔条后持久化。</summary>
     public int BottomPaneHeight { get; set; } = 210;
 
@@ -204,6 +210,10 @@ public sealed class AppSettings
         if (NetworkScanTimeoutMs > 5000) NetworkScanTimeoutMs = 5000;
         if (NetworkScanConcurrency < 1) NetworkScanConcurrency = 64;
         if (NetworkScanConcurrency > 256) NetworkScanConcurrency = 256;
+        if (DeviceColumnPercent < 15) DeviceColumnPercent = 28;
+        if (DeviceColumnPercent > 60) DeviceColumnPercent = 60;
+        if (ApkColumnPercent < 20) ApkColumnPercent = 44;
+        if (ApkColumnPercent > 80) ApkColumnPercent = 80;
         if (BottomPaneHeight < 120) BottomPaneHeight = 210;
         if (BottomPaneHeight > 600) BottomPaneHeight = 600;
     }
